@@ -1,0 +1,11 @@
+rawdata/*
+!rawdata/
+!rawdata/README.md
+
+procdata/*
+!procdata/
+!procdata/README.md
+
+results/*
+!results/
+!results/README.md

@@ -1,0 +1,10 @@
+.DS_Store
+.pixi/
+.snakemake/
+.quarto/
+
+__pycache__/
+*.py[cod]
+
+qc/*_files/
+qc/*.html

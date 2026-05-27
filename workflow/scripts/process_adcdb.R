@@ -1,0 +1,721 @@
+suppressPackageStartupMessages({
+  library(jsonlite)
+})
+
+stopf <- function(message, ...) {
+  stop(sprintf(message, ...), call. = FALSE)
+}
+
+write_tsv <- function(frame, path) {
+  dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
+  utils::write.table(
+    frame,
+    file = path,
+    sep = "\t",
+    quote = TRUE,
+    qmethod = "double",
+    row.names = FALSE,
+    col.names = TRUE,
+    na = "NA"
+  )
+}
+
+normalize_scalar <- function(value) {
+  if (is.null(value) || length(value) == 0L) {
+    return(NA_character_)
+  }
+  if (is.list(value)) {
+    return(jsonlite::toJSON(value, auto_unbox = TRUE, null = "null"))
+  }
+
+  value <- as.character(value[[1L]])
+  if (is.na(value) || !nzchar(trimws(value))) {
+    return(NA_character_)
+  }
+  value
+}
+
+raw_value <- function(row, field) {
+  normalize_scalar(row[[field]])
+}
+
+adc_note_fields <- c(
+  "adc_absorption",
+  "adc_distribution",
+  "adc_elimination",
+  "adc_metabolism",
+  "adc_toxicity"
+)
+
+dropped_raw_fields <- c("adc_detail_url")
+
+is_present_scalar <- function(value) {
+  value <- normalize_scalar(value)
+  !is.na(value) && nzchar(trimws(value))
+}
+
+detect_entity <- function(field) {
+  if (startsWith(field, "adc_")) {
+    return("ADC")
+  }
+  if (startsWith(field, "antibody_")) {
+    return("Antibody")
+  }
+  if (startsWith(field, "payload_")) {
+    return("Payload")
+  }
+  if (startsWith(field, "linker_")) {
+    return("Linker")
+  }
+  "Unknown"
+}
+
+public_entity_prefix <- function(field) {
+  entity <- detect_entity(field)
+  switch(
+    entity,
+    ADC = "ADCdb.ADC",
+    Antibody = "ADCdb.Antibody",
+    Payload = "ADCdb.Payload",
+    Linker = "ADCdb.Linker",
+    "ADCdb"
+  )
+}
+
+format_token <- function(token) {
+  replacements <- c(
+    id = "ID",
+    cid = "CID",
+    sid = "SID",
+    url = "URL",
+    adc = "ADC",
+    pdb = "PDB",
+    cdr = "CDR",
+    ttd = "TTD",
+    dresis = "DRESIS",
+    intede = "INTEDE",
+    drugbank = "DrugBank",
+    drugmap = "DrugMap",
+    chembl = "ChEMBL",
+    pubchem = "PubChem",
+    puchem = "PubChem",
+    chebi = "ChEMBL",
+    chembi = "ChEMBL",
+    inchi = "InChI",
+    inchikey = "InChIKey",
+    isosmiles = "Isomeric.SMILES",
+    iupac = "IUPAC",
+    smiles = "SMILES",
+    dar = "DAR",
+    approvals = "Approvals",
+    targets = "Targets",
+    comment = "Note"
+  )
+  if (token %in% names(replacements)) {
+    return(unname(replacements[[token]]))
+  }
+  paste0(toupper(substr(token, 1L, 1L)), substr(token, 2L, nchar(token)))
+}
+
+public_field_name <- function(field) {
+  if (identical(field, "adc_drug_to_antibody_ratio")) {
+    return("ADCdb.ADC.DAR")
+  }
+
+  prefix <- public_entity_prefix(field)
+  stem <- sub("^(adc|antibody|payload|linker)_", "", field)
+  stem <- gsub("\\(s\\)", "s", stem)
+  stem <- gsub("[()]", "", stem)
+  stem <- gsub("varible", "variable", stem)
+  stem <- gsub("puchem", "pubchem", stem)
+
+  tokens <- strsplit(stem, "_", fixed = TRUE)[[1L]]
+  public_name <- paste(
+    c(prefix, vapply(tokens, format_token, character(1L))),
+    collapse = "."
+  )
+  if (field %in% adc_note_fields) {
+    public_name <- paste0(public_name, ".Note")
+  }
+  public_name
+}
+
+values_for_field <- function(rows, field) {
+  vapply(rows, raw_value, character(1L), field = field)
+}
+
+non_missing_count <- function(rows, field) {
+  sum(vapply(
+    rows,
+    function(row) {
+      is_present_scalar(row[[field]])
+    },
+    logical(1L)
+  ))
+}
+
+first_non_missing <- function(values) {
+  values <- values[!is.na(values) & nzchar(trimws(values))]
+  if (!length(values)) {
+    return(NA_character_)
+  }
+  values[[1L]]
+}
+
+expect_count <- function(value, expected, label) {
+  if (is.null(expected) || is.na(expected)) {
+    return(invisible(NULL))
+  }
+  expected <- as.integer(expected)
+  if (!identical(as.integer(value), expected)) {
+    stopf("%s count mismatch: observed %d, expected %d", label, value, expected)
+  }
+  invisible(NULL)
+}
+
+parse_dar_one <- function(value) {
+  if (is.na(value) || !nzchar(trimws(value))) {
+    return(data.frame(
+      Lower = NA_real_,
+      Upper = NA_real_
+    ))
+  }
+
+  lowered <- tolower(trimws(value))
+  if (identical(lowered, "undisclosed")) {
+    return(data.frame(
+      Lower = NA_real_,
+      Upper = NA_real_
+    ))
+  }
+
+  matches <- gregexpr("[0-9]+(?:\\.[0-9]+)?", value, perl = TRUE)
+  numbers <- regmatches(value, matches)[[1L]]
+  if (!length(numbers) || identical(numbers, character(0))) {
+    return(data.frame(
+      Lower = NA_real_,
+      Upper = NA_real_
+    ))
+  }
+
+  numbers <- as.numeric(numbers)
+  data.frame(
+    Lower = numbers[[1L]],
+    Upper = numbers[[length(numbers)]]
+  )
+}
+
+parse_dar <- function(values) {
+  do.call(rbind, lapply(values, parse_dar_one))
+}
+
+normalize_number_token <- function(value) {
+  value <- sub("(\\.\\d*?)0+$", "\\1", value)
+  sub("\\.$", "", value)
+}
+
+normalize_dar_one <- function(value) {
+  if (is.na(value) || !nzchar(trimws(value))) {
+    return(NA_character_)
+  }
+
+  value <- trimws(value)
+  if (identical(tolower(value), "undisclosed")) {
+    return("Undisclosed")
+  }
+
+  parenthetical <- regmatches(value, gregexpr("\\([^()]+\\)", value))[[1L]]
+  if (length(parenthetical) > 0L) {
+    for (part in parenthetical) {
+      numbers <- regmatches(
+        part,
+        gregexpr("[0-9]+(?:\\.[0-9]+)?", part, perl = TRUE)
+      )[[1L]]
+      if (length(numbers) >= 2L) {
+        numbers <- normalize_number_token(numbers)
+        return(paste(numbers[[1L]], numbers[[length(numbers)]], sep = "-"))
+      }
+    }
+  }
+
+  numbers <- regmatches(
+    value,
+    gregexpr("[0-9]+(?:\\.[0-9]+)?", value, perl = TRUE)
+  )[[1L]]
+  if (!length(numbers) || identical(numbers, character(0))) {
+    return(value)
+  }
+
+  numbers <- normalize_number_token(numbers)
+  if (length(numbers) == 1L) {
+    return(numbers[[1L]])
+  }
+  paste(numbers[[1L]], numbers[[length(numbers)]], sep = "-")
+}
+
+normalize_dar <- function(values) {
+  vapply(values, normalize_dar_one, character(1L))
+}
+
+capitalize_first_letter <- function(value) {
+  if (is.na(value) || !nzchar(trimws(value))) {
+    return(NA_character_)
+  }
+  value <- trimws(value)
+  paste0(toupper(substr(value, 1L, 1L)), substr(value, 2L, nchar(value)))
+}
+
+split_parenthetical_value_one <- function(value) {
+  if (is.na(value) || !nzchar(trimws(value))) {
+    return(data.frame(Full.Name = NA_character_, Acronym = NA_character_))
+  }
+
+  parts <- strsplit(value, "\\s*;\\s*")[[1L]]
+  full_names <- trimws(sub("\\s*\\([^()]*\\)?\\s*$", "", parts))
+  acronym_match <- regexpr("\\([^()]*\\)?\\s*$", parts)
+  acronyms <- rep(NA_character_, length(parts))
+  acronyms[acronym_match > 0L] <- regmatches(parts, acronym_match)
+  acronyms <- unname(acronyms)
+  acronyms <- trimws(gsub("^\\(|\\)\\s*$", "", acronyms))
+  acronyms[is.na(acronyms) | !nzchar(acronyms)] <- NA_character_
+
+  data.frame(
+    Full.Name = paste(full_names[!is.na(full_names)], collapse = "; "),
+    Acronym = if (all(is.na(acronyms))) {
+      NA_character_
+    } else {
+      paste(acronyms[!is.na(acronyms)], collapse = "; ")
+    },
+    stringsAsFactors = FALSE,
+    check.names = FALSE
+  )
+}
+
+split_parenthetical_value <- function(values) {
+  do.call(rbind, lapply(values, split_parenthetical_value_one))
+}
+
+replace_column_with <- function(frame, old_column, replacement) {
+  old_index <- match(old_column, names(frame))
+  if (is.na(old_index)) {
+    stopf("Cannot replace missing column: %s", old_column)
+  }
+
+  before <- if (old_index > 1L) {
+    frame[seq_len(old_index - 1L)]
+  } else {
+    frame[integer()]
+  }
+  after <- if (old_index < ncol(frame)) {
+    frame[seq.int(old_index + 1L, ncol(frame))]
+  } else {
+    frame[integer()]
+  }
+  cbind(before, replacement, after, stringsAsFactors = FALSE)
+}
+
+move_columns_after <- function(frame, columns, after) {
+  if (!(after %in% names(frame))) {
+    stopf("Cannot move columns after missing column: %s", after)
+  }
+  if (!all(columns %in% names(frame))) {
+    missing_columns <- setdiff(columns, names(frame))
+    stopf(
+      "Cannot move missing columns: %s",
+      paste(missing_columns, collapse = ", ")
+    )
+  }
+
+  remaining <- setdiff(names(frame), columns)
+  after_index <- match(after, remaining)
+  new_order <- append(remaining, columns, after = after_index)
+  frame[new_order]
+}
+
+split_parenthetical_column <- function(frame, column, full_name_column) {
+  split_values <- split_parenthetical_value(frame[[column]])
+  names(split_values) <- c(full_name_column, column)
+  replace_column_with(frame, column, split_values)
+}
+
+status_rank_map <- c(
+  Investigative = 0L,
+  `Clinical candidate` = 1L,
+  `Phase 1` = 2L,
+  `Phase 2` = 3L,
+  `Phase 3` = 4L,
+  Approved = 5L
+)
+
+rank_status <- function(values, context) {
+  values <- as.character(values)
+  ranks <- unname(status_rank_map[values])
+  unknown <- sort(unique(values[!is.na(values) & is.na(ranks)]))
+  if (length(unknown) > 0L) {
+    stopf(
+      "Unknown %s status values: %s",
+      context,
+      paste(unknown, collapse = ", ")
+    )
+  }
+  as.integer(ranks)
+}
+
+build_scalar_frame <- function(rows, fields) {
+  frame <- as.data.frame(
+    setNames(
+      lapply(fields, function(field) values_for_field(rows, field)),
+      vapply(fields, public_field_name, character(1L))
+    ),
+    stringsAsFactors = FALSE,
+    check.names = FALSE
+  )
+  frame
+}
+
+check_component_consistency <- function(rows, fields, id_field) {
+  ids <- values_for_field(rows, id_field)
+  if (any(is.na(ids))) {
+    stopf("%s contains missing component IDs", id_field)
+  }
+
+  for (id in unique(ids)) {
+    group_indexes <- which(ids == id)
+    for (field in fields) {
+      values <- values_for_field(rows[group_indexes], field)
+      values <- unique(values[!is.na(values) & nzchar(trimws(values))])
+      if (length(values) > 1L) {
+        stopf(
+          "%s=%s has conflicting values for %s",
+          id_field,
+          id,
+          field
+        )
+      }
+    }
+  }
+}
+
+build_component_metadata <- function(rows, all_fields, prefix) {
+  fields <- sort(all_fields[startsWith(all_fields, paste0(prefix, "_"))])
+  id_field <- paste0(prefix, "_id")
+  name_field <- paste0(prefix, "_name")
+  fields <- unique(c(
+    id_field,
+    name_field,
+    setdiff(fields, c(id_field, name_field))
+  ))
+
+  check_component_consistency(rows, fields, id_field)
+  ids <- values_for_field(rows, id_field)
+  unique_ids <- unique(ids)
+
+  records <- lapply(unique_ids, function(id) {
+    group <- rows[ids == id]
+    values <- lapply(fields, function(field) {
+      first_non_missing(values_for_field(group, field))
+    })
+    names(values) <- vapply(fields, public_field_name, character(1L))
+    as.data.frame(values, stringsAsFactors = FALSE, check.names = FALSE)
+  })
+
+  do.call(rbind, records)
+}
+
+substance_scalar <- function(substance_data, field) {
+  if (!is.list(substance_data) || is.null(substance_data[[field]])) {
+    return(NA_character_)
+  }
+  normalize_scalar(substance_data[[field]])
+}
+
+substance_toxicity_scalar <- function(substance_data, field) {
+  if (!is.list(substance_data)) {
+    return(NA_character_)
+  }
+  toxicity <- substance_data[["toxicity"]]
+  if (!is.list(toxicity) || is.null(toxicity[[field]])) {
+    return(NA_character_)
+  }
+  normalize_scalar(toxicity[[field]])
+}
+
+public_substance_mechanism_field <- function(field) {
+  tokens <- strsplit(gsub("[()]", "", field), "_", fixed = TRUE)[[1L]]
+  paste(
+    c(
+      "ADCdb.Substance.Mechanism",
+      vapply(tokens, format_token, character(1L))
+    ),
+    collapse = "."
+  )
+}
+
+build_substance_tables <- function(rows) {
+  substance_rows <- lapply(rows, function(row) {
+    substance_data <- row[["substance_data"]]
+    mechanisms <- if (is.list(substance_data)) {
+      substance_data[["mechanisms"]]
+    } else {
+      NULL
+    }
+    mechanism_count <- if (is.list(mechanisms)) length(mechanisms) else 0L
+    data.frame(
+      ADCdb.ADC.ID = raw_value(row, "adc_id"),
+      ADCdb.ADC.Name = raw_value(row, "adc_name"),
+      ADCdb.Substance.Data.Available = is.list(substance_data),
+      ADCdb.Substance.SID = substance_scalar(substance_data, "sid"),
+      ADCdb.Substance.Title = substance_scalar(substance_data, "title"),
+      ADCdb.Substance.Mapped.Name = substance_scalar(
+        substance_data,
+        "mapped_name"
+      ),
+      ADCdb.Substance.Molecule.ChEMBL.ID = substance_scalar(
+        substance_data,
+        "molecule_chembl_id"
+      ),
+      ADCdb.Substance.ChEMBL.Max.Phase = substance_scalar(
+        substance_data,
+        "chembl_max_phase"
+      ),
+      ADCdb.Substance.Mechanism.Count = mechanism_count,
+      ADCdb.Substance.Toxicity.Available = is.list(substance_data[[
+        "toxicity"
+      ]]),
+      ADCdb.Substance.Toxicity.DILI.Severity.Grade = substance_toxicity_scalar(
+        substance_data,
+        "dili_severity_grade"
+      ),
+      ADCdb.Substance.Toxicity.DILI.Annotation = substance_toxicity_scalar(
+        substance_data,
+        "dili_annotation"
+      ),
+      ADCdb.Substance.Toxicity.Hepatotoxicity.Likelihood.Score = substance_toxicity_scalar(
+        substance_data,
+        "hepatotoxicity_likelihood_score"
+      ),
+      stringsAsFactors = FALSE,
+      check.names = FALSE
+    )
+  })
+
+  mechanism_records <- list()
+  for (row in rows) {
+    substance_data <- row[["substance_data"]]
+    if (!is.list(substance_data)) {
+      next
+    }
+    mechanisms <- substance_data[["mechanisms"]]
+    if (!is.list(mechanisms) || !length(mechanisms)) {
+      next
+    }
+    for (index in seq_along(mechanisms)) {
+      mechanism <- mechanisms[[index]]
+      mechanism_fields <- sort(names(mechanism))
+      mechanism_values <- as.data.frame(
+        setNames(
+          lapply(mechanism_fields, function(field) {
+            normalize_scalar(mechanism[[field]])
+          }),
+          vapply(
+            mechanism_fields,
+            public_substance_mechanism_field,
+            character(1L)
+          )
+        ),
+        stringsAsFactors = FALSE,
+        check.names = FALSE
+      )
+      mechanism_records[[length(mechanism_records) + 1L]] <- cbind(
+        data.frame(
+          ADCdb.ADC.ID = raw_value(row, "adc_id"),
+          ADCdb.ADC.Name = raw_value(row, "adc_name"),
+          ADCdb.Substance.SID = substance_scalar(substance_data, "sid"),
+          ADCdb.Substance.Mechanism.Index = index,
+          stringsAsFactors = FALSE,
+          check.names = FALSE
+        ),
+        mechanism_values
+      )
+    }
+  }
+
+  substance_metadata <- do.call(rbind, substance_rows)
+  if (!length(mechanism_records)) {
+    substance_mechanisms <- data.frame(
+      ADCdb.ADC.ID = character(),
+      ADCdb.ADC.Name = character(),
+      ADCdb.Substance.SID = character(),
+      ADCdb.Substance.Mechanism.Index = integer(),
+      stringsAsFactors = FALSE,
+      check.names = FALSE
+    )
+  } else {
+    substance_mechanisms <- do.call(rbind, mechanism_records)
+  }
+
+  list(metadata = substance_metadata, mechanisms = substance_mechanisms)
+}
+
+if (exists("snakemake")) {
+  raw_json <- snakemake@input[["raw_json"]]
+  output_paths <- list(
+    coldata = snakemake@output[["coldata"]],
+    antibody_metadata = snakemake@output[["antibody_metadata"]],
+    payload_metadata = snakemake@output[["payload_metadata"]],
+    linker_metadata = snakemake@output[["linker_metadata"]],
+    substance_metadata = snakemake@output[["substance_metadata"]],
+    substance_mechanisms = snakemake@output[["substance_mechanisms"]]
+  )
+  expected <- list(
+    adc = snakemake@params[["expected_adc_count"]],
+    antibody = snakemake@params[["expected_antibody_count"]],
+    payload = snakemake@params[["expected_payload_count"]],
+    linker = snakemake@params[["expected_linker_count"]],
+    substance = snakemake@params[["expected_substance_count"]],
+    substance_mechanism = snakemake@params[[
+      "expected_substance_mechanism_count"
+    ]]
+  )
+} else {
+  raw_json <- "data/rawdata/adcdb_results.json"
+  output_paths <- list(
+    coldata = "data/procdata/metadata/colData_raw.tsv",
+    antibody_metadata = "data/procdata/metadata/antibody_metadata.tsv",
+    payload_metadata = "data/procdata/metadata/payload_metadata.tsv",
+    linker_metadata = "data/procdata/metadata/linker_metadata.tsv",
+    substance_metadata = "data/procdata/metadata/substance_metadata.tsv",
+    substance_mechanisms = "data/procdata/metadata/substance_mechanisms.tsv"
+  )
+  expected <- list(
+    adc = 225L,
+    antibody = 196L,
+    payload = 69L,
+    linker = 86L,
+    substance = 122L,
+    substance_mechanism = 19L
+  )
+}
+
+if (!file.exists(raw_json)) {
+  stopf("Raw ADCdb JSON does not exist: %s", raw_json)
+}
+
+rows <- jsonlite::fromJSON(raw_json, simplifyVector = FALSE)
+if (!is.list(rows) || !length(rows)) {
+  stopf("Raw ADCdb JSON must be a non-empty array")
+}
+
+all_fields <- sort(unique(unlist(lapply(rows, names), use.names = FALSE)))
+exported_fields <- setdiff(all_fields, dropped_raw_fields)
+
+adc_fields <- sort(exported_fields[startsWith(exported_fields, "adc_")])
+adc_scalar_fields <- unique(c(
+  "adc_id",
+  "adc_name",
+  "adc_drug_name",
+  "adc_phase",
+  "adc_drug_status",
+  setdiff(
+    adc_fields,
+    c(
+      "adc_id",
+      "adc_name",
+      "adc_drug_name",
+      "adc_phase",
+      "adc_drug_status"
+    )
+  )
+))
+component_key_fields <- c(
+  "antibody_id",
+  "antibody_name",
+  "payload_id",
+  "payload_name",
+  "linker_id",
+  "linker_name"
+)
+coldata_fields <- c(adc_scalar_fields, component_key_fields)
+coldata <- build_scalar_frame(rows, coldata_fields)
+
+coldata$ADCdb.ADC.Combination.Type <- vapply(
+  coldata$ADCdb.ADC.Combination.Type,
+  capitalize_first_letter,
+  character(1L)
+)
+coldata$ADCdb.ADC.DAR <- normalize_dar(
+  coldata$ADCdb.ADC.DAR
+)
+coldata <- split_parenthetical_column(
+  coldata,
+  "ADCdb.ADC.Therapeutic.Target",
+  "ADCdb.ADC.Therapeutic.Target.Full.Name"
+)
+
+if (any(is.na(coldata$ADCdb.ADC.ID))) {
+  stopf("ADCdb.ADC.ID contains missing values")
+}
+if (anyDuplicated(coldata$ADCdb.ADC.ID) > 0L) {
+  stopf("ADCdb.ADC.ID values must be unique")
+}
+
+coldata$ADCdb.ADC.Phase.Rank <- rank_status(
+  coldata$ADCdb.ADC.Phase,
+  "ADC phase"
+)
+coldata$ADCdb.ADC.Terminated <- grepl(
+  "\\(Terminated\\)",
+  coldata$ADCdb.ADC.Drug.Status,
+  ignore.case = TRUE
+)
+coldata$ADCdb.ADC.Terminated[is.na(coldata$ADCdb.ADC.Terminated)] <- FALSE
+coldata$ADCdb.ADC.FDA.Approved <- coldata$ADCdb.ADC.Phase == "Approved" |
+  grepl("Approved \\(FDA\\)", coldata$ADCdb.ADC.Drug.Status, ignore.case = TRUE)
+coldata$ADCdb.ADC.FDA.Approved[is.na(coldata$ADCdb.ADC.FDA.Approved)] <- FALSE
+dar <- parse_dar(coldata$ADCdb.ADC.DAR)
+coldata$ADCdb.ADC.DAR.Lower <- dar$Lower
+coldata$ADCdb.ADC.DAR.Upper <- dar$Upper
+coldata <- move_columns_after(
+  coldata,
+  c("ADCdb.ADC.DAR.Lower", "ADCdb.ADC.DAR.Upper"),
+  "ADCdb.ADC.DAR"
+)
+
+antibody_metadata <- build_component_metadata(rows, exported_fields, "antibody")
+payload_metadata <- build_component_metadata(rows, exported_fields, "payload")
+linker_metadata <- build_component_metadata(rows, exported_fields, "linker")
+antibody_metadata <- split_parenthetical_column(
+  antibody_metadata,
+  "ADCdb.Antibody.Type",
+  "ADCdb.Antibody.Type.Full.Name"
+)
+payload_metadata <- split_parenthetical_column(
+  payload_metadata,
+  "ADCdb.Payload.Targets",
+  "ADCdb.Payload.Targets.Full.Name"
+)
+substance_tables <- build_substance_tables(rows)
+substance_metadata <- substance_tables$metadata
+substance_mechanisms <- substance_tables$mechanisms
+
+expect_count(nrow(coldata), expected$adc, "ADC")
+expect_count(nrow(antibody_metadata), expected$antibody, "Antibody")
+expect_count(nrow(payload_metadata), expected$payload, "Payload")
+expect_count(nrow(linker_metadata), expected$linker, "Linker")
+expect_count(
+  sum(substance_metadata$ADCdb.Substance.Data.Available),
+  expected$substance,
+  "Substance"
+)
+expect_count(
+  nrow(substance_mechanisms),
+  expected$substance_mechanism,
+  "Substance mechanism"
+)
+
+write_tsv(coldata, output_paths$coldata)
+write_tsv(antibody_metadata, output_paths$antibody_metadata)
+write_tsv(payload_metadata, output_paths$payload_metadata)
+write_tsv(linker_metadata, output_paths$linker_metadata)
+write_tsv(substance_metadata, output_paths$substance_metadata)
+write_tsv(substance_mechanisms, output_paths$substance_mechanisms)

@@ -1,0 +1,153 @@
+suppressPackageStartupMessages({
+  library(jsonlite)
+})
+
+stopf <- function(message, ...) {
+  stop(sprintf(message, ...), call. = FALSE)
+}
+
+write_json <- function(value, path) {
+  dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
+  jsonlite::write_json(
+    value,
+    path = path,
+    auto_unbox = TRUE,
+    null = "null",
+    pretty = TRUE
+  )
+}
+
+fetch_json <- function(url) {
+  tryCatch(
+    jsonlite::fromJSON(url, simplifyVector = FALSE),
+    error = function(error) {
+      stopf("Failed to fetch %s: %s", url, conditionMessage(error))
+    }
+  )
+}
+
+query_many_url <- function(base_url, adc_ids) {
+  query <- paste0(
+    "adc=",
+    vapply(adc_ids, utils::URLencode, character(1L), reserved = TRUE),
+    collapse = "&"
+  )
+  paste0(base_url, "/adc/many?", query)
+}
+
+expect_count <- function(value, expected, label) {
+  if (is.null(expected) || is.na(expected)) {
+    return(invisible(NULL))
+  }
+  expected <- as.integer(expected)
+  if (!identical(as.integer(value), expected)) {
+    stopf("%s count mismatch: observed %d, expected %d", label, value, expected)
+  }
+  invisible(NULL)
+}
+
+if (exists("snakemake")) {
+  annotationdb_api <- snakemake@params[["annotationdb_api"]]
+  batch_size <- as.integer(snakemake@params[["batch_size"]])
+  expected_adc_count <- snakemake@params[["expected_adc_count"]]
+  all_json_path <- snakemake@output[["all_json"]]
+  raw_json_path <- snakemake@output[["raw_json"]]
+  fetch_metadata_path <- snakemake@output[["fetch_metadata"]]
+} else {
+  annotationdb_api <- "https://annotationdb.bhklab.ca"
+  batch_size <- 50L
+  expected_adc_count <- 225L
+  all_json_path <- "data/rawdata/adcdb_all.json"
+  raw_json_path <- "data/rawdata/adcdb_results.json"
+  fetch_metadata_path <- "data/rawdata/adcdb_fetch_metadata.json"
+}
+
+annotationdb_api <- sub("/+$", "", annotationdb_api)
+if (!nzchar(annotationdb_api)) {
+  stopf("annotationdb_api must be non-empty")
+}
+if (is.na(batch_size) || batch_size < 1L) {
+  stopf("adc_many_batch_size must be a positive integer")
+}
+
+all_url <- paste0(annotationdb_api, "/adc/all")
+adc_index <- fetch_json(all_url)
+if (!is.list(adc_index) || !length(adc_index)) {
+  stopf("/adc/all returned an empty or invalid response")
+}
+
+adc_ids <- vapply(
+  adc_index,
+  function(row) {
+    value <- row[["adc_id"]]
+    if (is.null(value) || !nzchar(as.character(value))) {
+      return(NA_character_)
+    }
+    as.character(value)
+  },
+  character(1L)
+)
+if (any(is.na(adc_ids)) || anyDuplicated(adc_ids) > 0L) {
+  stopf("/adc/all must return unique non-missing adc_id values")
+}
+expect_count(length(adc_ids), expected_adc_count, "ADC index")
+
+adc_records <- list()
+batch_urls <- character()
+for (start in seq(1L, length(adc_ids), by = batch_size)) {
+  end <- min(start + batch_size - 1L, length(adc_ids))
+  batch_ids <- adc_ids[start:end]
+  batch_url <- query_many_url(annotationdb_api, batch_ids)
+  batch_urls <- c(batch_urls, batch_url)
+  batch_records <- fetch_json(batch_url)
+  if (!is.list(batch_records)) {
+    stopf(
+      "/adc/many returned a non-list response for batch starting at %d",
+      start
+    )
+  }
+  adc_records <- c(adc_records, batch_records)
+}
+
+record_ids <- vapply(
+  adc_records,
+  function(row) {
+    value <- row[["adc_id"]]
+    if (is.null(value) || !nzchar(as.character(value))) {
+      return(NA_character_)
+    }
+    as.character(value)
+  },
+  character(1L)
+)
+if (any(is.na(record_ids)) || anyDuplicated(record_ids) > 0L) {
+  stopf("/adc/many returned duplicate or missing adc_id values")
+}
+missing_ids <- setdiff(adc_ids, record_ids)
+extra_ids <- setdiff(record_ids, adc_ids)
+if (length(missing_ids) > 0L || length(extra_ids) > 0L) {
+  stopf(
+    "/adc/many IDs do not match /adc/all. Missing: %d; extra: %d",
+    length(missing_ids),
+    length(extra_ids)
+  )
+}
+
+adc_records <- adc_records[match(adc_ids, record_ids)]
+
+fetch_metadata <- list(
+  annotationdb_api = annotationdb_api,
+  adc_all_url = all_url,
+  adc_many_endpoint = paste0(annotationdb_api, "/adc/many"),
+  adc_many_batch_size = batch_size,
+  adc_count = length(adc_records),
+  fetched_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%OS%z"),
+  all_json = all_json_path,
+  raw_json = raw_json_path,
+  batch_count = length(batch_urls),
+  batch_urls = batch_urls
+)
+
+write_json(adc_index, all_json_path)
+write_json(adc_records, raw_json_path)
+write_json(fetch_metadata, fetch_metadata_path)

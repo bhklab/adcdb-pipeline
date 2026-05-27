@@ -1,0 +1,33 @@
+[workspace]
+name = "adcdb-pipeline"
+authors = [
+    "Michael Tran <michaelcao-anh.tran@uhn.ca>",
+]
+description = "Pipeline to curate ADCdb antibody-drug conjugate metadata into a MultiAssayExperiment"
+license = "MIT"
+channels = ["conda-forge", "bioconda"]
+platforms = ["osx-arm64", "linux-64"]
+version = "1.0.0"
+
+[activation]
+env.CONFIG = "${PIXI_PROJECT_ROOT}/config"
+env.RAWDATA = "${PIXI_PROJECT_ROOT}/data/rawdata"
+env.PROCDATA = "${PIXI_PROJECT_ROOT}/data/procdata"
+env.RESULTS = "${PIXI_PROJECT_ROOT}/data/results"
+env.SCRIPTS = "${PIXI_PROJECT_ROOT}/workflow/scripts"
+
+[dependencies]
+python = ">=3.13,<3.14"
+snakemake = ">=9.19,<10"
+r-base = ">=4.5,<4.6"
+r-jsonlite = "*"
+r-yaml = "*"
+r-rmarkdown = "*"
+r-knitr = "*"
+r-tidyverse = ">=2.0.0,<3"
+bioconductor-multiassayexperiment = "*"
+bioconductor-s4vectors = "*"
+
+[tasks]
+run = "snakemake -c 1"
+knit-qc = "Rscript -e \"rmarkdown::render('qc/adcdb_qc.Rmd', output_dir = 'qc', knit_root_dir = getwd())\""

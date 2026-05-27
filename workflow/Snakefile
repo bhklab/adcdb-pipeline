@@ -1,0 +1,127 @@
+def normalize_path(value):
+    return str(value).rstrip("/")
+
+
+paths_cfg = dict(config["paths"])
+dataset_cfg = dict(config["dataset"])
+
+paths_cfg["raw_dir"] = config.get("raw_dir", paths_cfg["raw_dir"])
+paths_cfg["proc_dir"] = config.get("proc_dir", paths_cfg["proc_dir"])
+paths_cfg["results_dir"] = config.get("results_dir", paths_cfg["results_dir"])
+
+RAW_DIR = normalize_path(paths_cfg["raw_dir"])
+PROC_DIR = normalize_path(paths_cfg["proc_dir"])
+RESULTS_DIR = normalize_path(paths_cfg["results_dir"])
+PROC_METADATA_DIR = f"{PROC_DIR}/metadata"
+
+DATASET_ID = dataset_cfg.get("id", "adcdb")
+DATASET_VERSION = str(dataset_cfg.get("version", "v1.0.0"))
+ANNOTATIONDB_API = config.get("annotationdb_api", "https://annotationdb.bhklab.ca").rstrip("/")
+ADC_ALL_JSON = f"{RAW_DIR}/{dataset_cfg.get('all_json', 'adcdb_all.json')}"
+RAW_JSON = f"{RAW_DIR}/{dataset_cfg.get('raw_json', 'adcdb_results.json')}"
+FETCH_METADATA_JSON = f"{RAW_DIR}/{dataset_cfg.get('fetch_metadata_json', 'adcdb_fetch_metadata.json')}"
+
+COLDATA_RAW = f"{PROC_METADATA_DIR}/colData_raw.tsv"
+ANTIBODY_METADATA = f"{PROC_METADATA_DIR}/antibody_metadata.tsv"
+PAYLOAD_METADATA = f"{PROC_METADATA_DIR}/payload_metadata.tsv"
+LINKER_METADATA = f"{PROC_METADATA_DIR}/linker_metadata.tsv"
+SUBSTANCE_METADATA = f"{PROC_METADATA_DIR}/substance_metadata.tsv"
+SUBSTANCE_MECHANISMS = f"{PROC_METADATA_DIR}/substance_mechanisms.tsv"
+
+MAE_RDS = f"{RESULTS_DIR}/{DATASET_ID}_MultiAssayExperiment.rds"
+TABLE_DIR = f"{RESULTS_DIR}/{DATASET_ID}_tables"
+TABLE_ARCHIVE = f"{RESULTS_DIR}/{DATASET_ID}_tables.tar.gz"
+
+ALL_TARGETS = [
+    MAE_RDS,
+    TABLE_ARCHIVE,
+]
+
+
+rule fetch_adcdb:
+    output:
+        all_json=ADC_ALL_JSON,
+        raw_json=RAW_JSON,
+        fetch_metadata=FETCH_METADATA_JSON,
+    params:
+        annotationdb_api=ANNOTATIONDB_API,
+        batch_size=dataset_cfg.get("adc_many_batch_size", 50),
+        expected_adc_count=dataset_cfg.get("expected_adc_count", 225),
+    script:
+        "scripts/fetch_adcdb.R"
+
+
+rule process_adcdb:
+    input:
+        raw_json=RAW_JSON,
+    output:
+        coldata=COLDATA_RAW,
+        antibody_metadata=ANTIBODY_METADATA,
+        payload_metadata=PAYLOAD_METADATA,
+        linker_metadata=LINKER_METADATA,
+        substance_metadata=SUBSTANCE_METADATA,
+        substance_mechanisms=SUBSTANCE_MECHANISMS,
+    params:
+        expected_adc_count=dataset_cfg.get("expected_adc_count", 225),
+        expected_antibody_count=dataset_cfg.get("expected_antibody_count", 196),
+        expected_payload_count=dataset_cfg.get("expected_payload_count", 69),
+        expected_linker_count=dataset_cfg.get("expected_linker_count", 86),
+        expected_substance_count=dataset_cfg.get("expected_substance_count"),
+        expected_substance_mechanism_count=dataset_cfg.get(
+            "expected_substance_mechanism_count"
+        ),
+    script:
+        "scripts/process_adcdb.R"
+
+
+rule build_multiassayexperiment:
+    input:
+        coldata=COLDATA_RAW,
+        antibody_metadata=ANTIBODY_METADATA,
+        payload_metadata=PAYLOAD_METADATA,
+        linker_metadata=LINKER_METADATA,
+        substance_metadata=SUBSTANCE_METADATA,
+        substance_mechanisms=SUBSTANCE_MECHANISMS,
+        fetch_metadata=FETCH_METADATA_JSON,
+        configfile="config/pipeline.yaml",
+    output:
+        mae_rds=MAE_RDS,
+    params:
+        dataset_id=DATASET_ID,
+        dataset_version=DATASET_VERSION,
+        raw_json=RAW_JSON,
+    script:
+        "scripts/build_mae.R"
+
+
+rule export_mae_tables:
+    input:
+        mae_rds=MAE_RDS,
+    output:
+        outdir=directory(TABLE_DIR),
+    script:
+        "scripts/export_mae_tables.R"
+
+
+rule archive_mae_tables:
+    input:
+        outdir=TABLE_DIR,
+    output:
+        archive=TABLE_ARCHIVE,
+    shell:
+        """
+        set -euo pipefail
+        mkdir -p "$(dirname "{output.archive}")"
+        COPYFILE_DISABLE=1 tar -C "{RESULTS_DIR}" -cf - "$(basename "{input.outdir}")" | gzip -9 > "{output.archive}"
+        """
+
+
+rule process:
+    input:
+        COLDATA_RAW,
+        ANTIBODY_METADATA,
+        PAYLOAD_METADATA,
+        LINKER_METADATA,
+        SUBSTANCE_METADATA,
+        SUBSTANCE_MECHANISMS,
+        MAE_RDS,

@@ -1,18 +1,29 @@
 ---
-title: "ADCdb Dataset Walkthrough"
+title: "ADCdb Metadata MAE QC"
+author: "Michael Tran"
+date: "`r format(Sys.Date(), '%Y-%m-%d')`"
 output:
   html_document:
     toc: true
-    toc_depth: 2
+    toc_float: true
+    toc_depth: 3
+    code_folding: show
 ---
+
+This notebook demonstrates the structure and basic use of the final
+metadata-only `MultiAssayExperiment` containing antibody-drug conjugate records
+from ADCdb, with ADC-level annotations in `colData` and component/substance
+annotations in MAE metadata tables.
+
+## Setup
 
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(
-  echo = FALSE,
+  echo = TRUE,
   message = FALSE,
   warning = FALSE,
   fig.width = 8,
-  fig.height = 4.8
+  fig.height = 5
 )
 suppressPackageStartupMessages({
   library(MultiAssayExperiment)
@@ -20,10 +31,43 @@ suppressPackageStartupMessages({
   library(ggplot2)
   library(knitr)
   library(stringr)
+  library(tibble)
 })
+
+theme_set(theme_minimal(base_size = 12))
+
+project_root <- normalizePath(
+  if (dir.exists("data/results")) "." else "..",
+  winslash = "/",
+  mustWork = TRUE
+)
+knitr::opts_knit$set(root.dir = project_root)
+
+mae_path <- file.path(
+  project_root,
+  "data",
+  "results",
+  "HDD_v2.1_ADCdb_MultiAssayExperiment.rds"
+)
 
 as_tbl <- function(value) {
   tibble::as_tibble(as.data.frame(value, check.names = FALSE))
+}
+
+fmt_count <- function(x) {
+  format(x, big.mark = ",", scientific = FALSE, trim = TRUE)
+}
+
+fmt_number <- function(x, digits = 2) {
+  format(round(x, digits), big.mark = ",", scientific = FALSE, trim = TRUE)
+}
+
+fmt_percent <- function(x, digits = 1) {
+  paste0(format(round(x, digits), nsmall = digits, trim = TRUE), "%")
+}
+
+is_present <- function(x) {
+  !is.na(x) & nzchar(trimws(as.character(x)))
 }
 
 top_component <- function(coldata, id_column, name_column, n = 10L) {
@@ -39,21 +83,55 @@ top_component <- function(coldata, id_column, name_column, n = 10L) {
 }
 ```
 
-```{r load}
-mae_path <- "data/results/adcdb_MultiAssayExperiment.rds"
+## Load the MAE
+
+```{r load-data}
 if (!file.exists(mae_path)) {
-  stop("Run the pipeline before rendering QC.", call. = FALSE)
+  stop("MAE file not found: ", mae_path, call. = FALSE)
 }
 
 mae <- readRDS(mae_path)
 mae_metadata <- S4Vectors::metadata(mae)
 coldata <- as_tbl(MultiAssayExperiment::colData(mae))
-antibody_metadata <- as_tbl(mae_metadata$Antibody.Metadata)
-payload_metadata <- as_tbl(mae_metadata$Payload.Metadata)
-linker_metadata <- as_tbl(mae_metadata$Linker.Metadata)
-substance_metadata <- as_tbl(mae_metadata$Substance.Metadata)
-substance_mechanisms <- as_tbl(mae_metadata$Substance.Mechanisms)
+antibody_metadata <- as_tbl(mae_metadata[["Antibody.Metadata"]])
+payload_metadata <- as_tbl(mae_metadata[["Payload.Metadata"]])
+linker_metadata <- as_tbl(mae_metadata[["Linker.Metadata"]])
+substance_metadata <- as_tbl(mae_metadata[["Substance.Metadata"]])
+substance_mechanisms <- as_tbl(mae_metadata[["Substance.Mechanisms"]])
 valid <- validObject(mae, test = TRUE)
+
+mae
+```
+
+```{r schema-checks, include=FALSE}
+stopifnot(!("ADCdb.ADC.DAR.Status" %in% names(coldata)))
+stopifnot(!("ADCdb.ADC.Drug.To.Antibody.Ratio" %in% names(coldata)))
+stopifnot(all(c(
+  "ADCdb.ADC.DAR",
+  "ADCdb.ADC.DAR.Lower",
+  "ADCdb.ADC.DAR.Upper"
+) %in% names(coldata)))
+
+stopifnot(all(c(
+  "ADCdb.Antibody.Type.Full.Name",
+  "ADCdb.Antibody.Type"
+) %in% names(antibody_metadata)))
+stopifnot(all(c(
+  "ADCdb.Payload.Targets.Full.Name",
+  "ADCdb.Payload.Targets"
+) %in% names(payload_metadata)))
+
+stopifnot(!("ADCdb.Substance.Query.Field" %in% names(substance_metadata)))
+stopifnot(!any(stringr::str_detect(names(substance_mechanisms), "Comment")))
+stopifnot(all(c(
+  "ADCdb.Substance.Mechanism.Binding.Site.Note",
+  "ADCdb.Substance.Mechanism.Mechanism.Note",
+  "ADCdb.Substance.Mechanism.Selectivity.Note"
+) %in% names(substance_mechanisms)))
+
+metadata_names <- names(mae_metadata)
+stopifnot(!("Field.Coverage" %in% metadata_names))
+stopifnot(!("Raw.Field.Map" %in% metadata_names))
 ```
 
 ## Dataset Overview
@@ -67,57 +145,77 @@ The useful analysis table is `colData(mae)`, with component and substance
 side tables stored in `metadata(mae)`.
 
 ```{r overview-table}
-overview <- tibble::tibble(
-  Metric = c(
+overview_tbl <- tibble(
+  quantity = c(
+    "Pipeline ID",
+    "Pipeline version",
     "validObject",
     "ADC records in colData",
     "colData columns",
-    "experiments",
+    "Experiments",
     "sampleMap rows",
-    "unique antibodies",
-    "unique payloads",
-    "unique linkers",
+    "Antibody metadata records",
+    "Payload metadata records",
+    "Linker metadata records",
     "ADCs with substance_data",
-    "substance mechanism records"
+    "Substance mechanism records"
   ),
-  Value = c(
+  value = c(
+    mae_metadata[["Pipeline"]][["ID"]],
+    mae_metadata[["Pipeline"]][["Version"]],
     if (identical(valid, TRUE)) "TRUE" else paste(valid, collapse = "; "),
-    nrow(coldata),
-    ncol(coldata),
-    length(MultiAssayExperiment::experiments(mae)),
-    nrow(MultiAssayExperiment::sampleMap(mae)),
-    nrow(antibody_metadata),
-    nrow(payload_metadata),
-    nrow(linker_metadata),
-    sum(substance_metadata$ADCdb.Substance.Data.Available),
-    nrow(substance_mechanisms)
+    fmt_count(nrow(coldata)),
+    fmt_count(ncol(coldata)),
+    fmt_count(length(MultiAssayExperiment::experiments(mae))),
+    fmt_count(nrow(MultiAssayExperiment::sampleMap(mae))),
+    fmt_count(nrow(antibody_metadata)),
+    fmt_count(nrow(payload_metadata)),
+    fmt_count(nrow(linker_metadata)),
+    fmt_count(sum(substance_metadata[["ADCdb.Substance.Data.Available"]])),
+    fmt_count(nrow(substance_mechanisms))
   )
 )
 
-knitr::kable(overview)
+kable(overview_tbl)
 ```
 
-## Where Things Live
+## Inspect the MAE Structure
 
-```{r locations}
-locations <- tibble::tibble(
-  Location = c(
+The object layout is inspected directly below. ADCdb is represented as a
+metadata-only MAE: `colData` is the primary table, `experiments(mae)` is empty,
+and component/substance side tables are stored in object metadata.
+
+```{r object-contents}
+mae
+
+experiments(mae)
+
+colnames(colData(mae))
+
+head(as.data.frame(sampleMap(mae)))
+
+names(metadata(mae))
+```
+
+```{r object-inventory}
+object_inventory <- tibble(
+  location = c(
     "colData(mae)",
-    "metadata(mae)$Antibody.Metadata",
-    "metadata(mae)$Payload.Metadata",
-    "metadata(mae)$Linker.Metadata",
-    "metadata(mae)$Substance.Metadata",
-    "metadata(mae)$Substance.Mechanisms"
+    "metadata(mae)[['Antibody.Metadata']]",
+    "metadata(mae)[['Payload.Metadata']]",
+    "metadata(mae)[['Linker.Metadata']]",
+    "metadata(mae)[['Substance.Metadata']]",
+    "metadata(mae)[['Substance.Mechanisms']]"
   ),
-  Rows = c(
-    nrow(coldata),
-    nrow(antibody_metadata),
-    nrow(payload_metadata),
-    nrow(linker_metadata),
-    nrow(substance_metadata),
-    nrow(substance_mechanisms)
+  rows = c(
+    fmt_count(nrow(coldata)),
+    fmt_count(nrow(antibody_metadata)),
+    fmt_count(nrow(payload_metadata)),
+    fmt_count(nrow(linker_metadata)),
+    fmt_count(nrow(substance_metadata)),
+    fmt_count(nrow(substance_mechanisms))
   ),
-  Contents = c(
+  contents = c(
     "ADC metadata, component foreign keys, parsed development status, and parsed DAR fields.",
     "Deduplicated antibody annotations keyed by ADCdb.Antibody.ID.",
     "Deduplicated payload annotations keyed by ADCdb.Payload.ID.",
@@ -127,14 +225,14 @@ locations <- tibble::tibble(
   )
 )
 
-knitr::kable(locations)
+kable(object_inventory)
 ```
 
 The flat table export mirrors these locations. The primary analysis file is
-`data/results/adcdb_tables/colData.tsv`; side tables are under
-`data/results/adcdb_tables/metadata/`.
+`data/results/HDD_v2.1_ADCdb_tables/colData.tsv`; side tables are under
+`data/results/HDD_v2.1_ADCdb_tables/metadata/`.
 
-## colData Contents
+## ADC Metadata
 
 The `colData` table contains source ADC fields plus a small set of parsed
 convenience fields. Component IDs in `colData` are foreign keys into the
@@ -159,14 +257,14 @@ column_groups <- tibble::tibble(Field = names(coldata)) |>
   )
 
 column_group_counts <- column_groups |>
-  count(Group, name = "Columns", sort = TRUE)
+  count(group = Group, name = "columns", sort = TRUE)
 
-knitr::kable(column_group_counts)
+kable(column_group_counts)
 ```
 
 ```{r selected-columns}
-selected_columns <- tibble::tibble(
-  Field = c(
+selected_columns <- tibble(
+  field = c(
     "ADCdb.ADC.ID",
     "ADCdb.ADC.Name",
     "ADCdb.ADC.Phase",
@@ -181,7 +279,7 @@ selected_columns <- tibble::tibble(
     "ADCdb.Payload.ID",
     "ADCdb.Linker.ID"
   ),
-  Meaning = c(
+  meaning = c(
     "Stable ADC identifier.",
     "ADC display name.",
     "Development phase from AnnotationDB.",
@@ -198,7 +296,7 @@ selected_columns <- tibble::tibble(
   )
 )
 
-knitr::kable(selected_columns)
+kable(selected_columns)
 ```
 
 ## Development Status
@@ -213,7 +311,7 @@ phase_counts <- coldata |>
   ) |>
   arrange(`ADCdb.ADC.Phase.Rank`, `ADCdb.ADC.Phase`)
 
-knitr::kable(phase_counts)
+kable(phase_counts)
 ```
 
 ```{r phase-plot}
@@ -233,12 +331,12 @@ ggplot(
 flag_summary <- tibble::tibble(
   Metric = c("FDA approved ADCs", "Terminated ADCs"),
   ADCs = c(
-    sum(coldata$ADCdb.ADC.FDA.Approved),
-    sum(coldata$ADCdb.ADC.Terminated)
+    sum(coldata[["ADCdb.ADC.FDA.Approved"]]),
+    sum(coldata[["ADCdb.ADC.Terminated"]])
   )
 )
 
-knitr::kable(flag_summary)
+kable(flag_summary)
 ```
 
 ## Drug-to-Antibody Ratio
@@ -256,20 +354,20 @@ dar_summary <- tibble::tibble(
     "Parsed DAR range rows"
   ),
   ADCs = c(
-    sum(!is.na(coldata$ADCdb.ADC.DAR)),
-    sum(coldata$ADCdb.ADC.DAR == "Undisclosed", na.rm = TRUE),
+    sum(!is.na(coldata[["ADCdb.ADC.DAR"]])),
+    sum(coldata[["ADCdb.ADC.DAR"]] == "Undisclosed", na.rm = TRUE),
     sum(
-      !is.na(coldata$ADCdb.ADC.DAR.Lower) &
-        coldata$ADCdb.ADC.DAR.Lower == coldata$ADCdb.ADC.DAR.Upper
+      !is.na(coldata[["ADCdb.ADC.DAR.Lower"]]) &
+        coldata[["ADCdb.ADC.DAR.Lower"]] == coldata[["ADCdb.ADC.DAR.Upper"]]
     ),
     sum(
-      !is.na(coldata$ADCdb.ADC.DAR.Lower) &
-        coldata$ADCdb.ADC.DAR.Lower != coldata$ADCdb.ADC.DAR.Upper
+      !is.na(coldata[["ADCdb.ADC.DAR.Lower"]]) &
+        coldata[["ADCdb.ADC.DAR.Lower"]] != coldata[["ADCdb.ADC.DAR.Upper"]]
     )
   )
 )
 
-knitr::kable(dar_summary)
+kable(dar_summary)
 ```
 
 ```{r dar-plot}
@@ -294,18 +392,18 @@ component_summary <- tibble::tibble(
   Component = c("Antibody", "Payload", "Linker"),
   Unique.Rows = c(nrow(antibody_metadata), nrow(payload_metadata), nrow(linker_metadata)),
   Reused.Components = c(
-    sum(count(coldata, `ADCdb.Antibody.ID`)$n > 1L),
-    sum(count(coldata, `ADCdb.Payload.ID`)$n > 1L),
-    sum(count(coldata, `ADCdb.Linker.ID`)$n > 1L)
+    sum(count(coldata, `ADCdb.Antibody.ID`)[["n"]] > 1L),
+    sum(count(coldata, `ADCdb.Payload.ID`)[["n"]] > 1L),
+    sum(count(coldata, `ADCdb.Linker.ID`)[["n"]] > 1L)
   ),
   Max.ADCs.Per.Component = c(
-    max(count(coldata, `ADCdb.Antibody.ID`)$n),
-    max(count(coldata, `ADCdb.Payload.ID`)$n),
-    max(count(coldata, `ADCdb.Linker.ID`)$n)
+    max(count(coldata, `ADCdb.Antibody.ID`)[["n"]]),
+    max(count(coldata, `ADCdb.Payload.ID`)[["n"]]),
+    max(count(coldata, `ADCdb.Linker.ID`)[["n"]])
   )
 )
 
-knitr::kable(component_summary)
+kable(component_summary)
 ```
 
 ```{r top-payloads-table}
@@ -316,7 +414,7 @@ top_payloads <- top_component(
   n = 10L
 )
 
-knitr::kable(top_payloads)
+kable(top_payloads)
 ```
 
 ```{r top-payloads-plot}
@@ -338,7 +436,7 @@ top_linkers <- top_component(
   n = 10L
 )
 
-knitr::kable(top_linkers)
+kable(top_linkers)
 ```
 
 ```{r top-linkers-plot}
@@ -352,7 +450,7 @@ ggplot(
   theme_minimal(base_size = 12)
 ```
 
-## Substance Data
+## Substance Metadata
 
 AnnotationDB adds `substance_data` when an ADC can be associated with a SID.
 The substance metadata table is still ADC-level, so it can be joined directly
@@ -374,7 +472,7 @@ substance_by_phase <- coldata |>
   ) |>
   arrange(`ADCdb.ADC.Phase.Rank`, desc(`ADCdb.Substance.Data.Available`))
 
-knitr::kable(substance_by_phase)
+kable(substance_by_phase)
 ```
 
 ```{r substance-plot}
@@ -402,34 +500,34 @@ mechanism_targets <- substance_mechanisms |>
   ) |>
   slice_head(n = 12L)
 
-knitr::kable(mechanism_targets)
+kable(mechanism_targets)
 ```
 
-## colData Missingness
+## ADC Metadata Missingness
 
 Missingness is summarized directly from `colData(mae)`. These summaries are
 for QC only; field coverage and raw field map tables are not stored in the MAE
 or table export.
 
 ```{r coldata-missingness}
-coldata_missingness <- tibble::tibble(
-  Field = names(coldata),
-  Non.Missing = vapply(coldata, function(x) sum(!is.na(x)), integer(1L)),
-  Missing = vapply(coldata, function(x) sum(is.na(x)), integer(1L)),
-  Percent.Non.Missing = round(
-    vapply(coldata, function(x) mean(!is.na(x)) * 100, numeric(1L)),
+coldata_missingness <- tibble(
+  field = names(coldata),
+  non_missing = vapply(coldata, function(x) sum(!is.na(x)), integer(1L)),
+  missing = vapply(coldata, function(x) sum(is.na(x)), integer(1L)),
+  percent_non_missing = round(
+    vapply(coldata, function(x) mean(is_present(x)) * 100, numeric(1L)),
     3
   )
 ) |>
-  arrange(Percent.Non.Missing, Field)
+  arrange(percent_non_missing, field)
 
-knitr::kable(head(coldata_missingness, 20L))
+kable(head(coldata_missingness, 20L))
 ```
 
 ```{r coldata-missingness-plot}
 ggplot(
   head(coldata_missingness, 20L),
-  aes(x = reorder(Field, Percent.Non.Missing), y = Percent.Non.Missing)
+  aes(x = reorder(field, percent_non_missing), y = percent_non_missing)
 ) +
   geom_col(fill = "#88CCEE") +
   coord_flip() +
@@ -437,7 +535,7 @@ ggplot(
   theme_minimal(base_size = 11)
 ```
 
-## Example Downstream Analyses
+## Basic Access Patterns
 
 Filter approved ADCs and keep the component names needed for a quick review.
 
@@ -454,7 +552,7 @@ approved_adcs <- coldata |>
   ) |>
   arrange(`ADCdb.ADC.Name`)
 
-knitr::kable(head(approved_adcs, 12L))
+kable(head(approved_adcs, 12L))
 ```
 
 Join payload annotations onto ADC rows, then ask which payloads appear in the
@@ -492,7 +590,7 @@ payload_phase <- coldata |>
   ) |>
   arrange(desc(Highest.Phase.Rank), desc(ADCs))
 
-knitr::kable(head(payload_phase, 12L))
+kable(head(payload_phase, 12L))
 ```
 
 Find ADCs with substance records and mechanism annotations.
@@ -513,5 +611,11 @@ substance_ready <- coldata |>
   ) |>
   arrange(desc(`ADCdb.Substance.Mechanism.Count`), `ADCdb.ADC.Name`)
 
-knitr::kable(head(substance_ready, 12L))
+kable(head(substance_ready, 12L))
+```
+
+## Session Info
+
+```{r session-info}
+sessionInfo()
 ```

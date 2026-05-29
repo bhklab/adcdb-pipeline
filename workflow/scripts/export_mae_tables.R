@@ -30,8 +30,8 @@ if (exists("snakemake")) {
   mae_path <- snakemake@input[["mae_rds"]]
   out_dir <- snakemake@output[["outdir"]]
 } else {
-  mae_path <- "data/results/adcdb_MultiAssayExperiment.rds"
-  out_dir <- "data/results/adcdb_tables"
+  mae_path <- "data/results/HDD_v2.1_ADCdb_MultiAssayExperiment.rds"
+  out_dir <- "data/results/HDD_v2.1_ADCdb_tables"
 }
 
 if (dir.exists(out_dir)) {

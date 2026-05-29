@@ -6,7 +6,7 @@ paths:
 annotationdb_api: https://annotationdb.bhklab.ca
 
 dataset:
-  id: adcdb
+  id: HDD_v2.1_ADCdb
   version: v1.0.0
   raw_json: adcdb_results.json
   all_json: adcdb_all.json

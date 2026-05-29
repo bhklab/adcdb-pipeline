@@ -1,6 +1,7 @@
 # MAE Structure
 
-The final object is written to `data/results/adcdb_MultiAssayExperiment.rds`.
+The final object is written to
+`data/results/HDD_v2.1_ADCdb_MultiAssayExperiment.rds`.
 It is a metadata-only ADC-level `MultiAssayExperiment`: every `colData` row is
 one ADC keyed by `ADCdb.ADC.ID`. ADCdb does not provide an assay matrix in this
 release, so `experiments(mae)` and `sampleMap(mae)` are intentionally empty.

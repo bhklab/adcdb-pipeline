@@ -238,8 +238,8 @@ if (exists("snakemake")) {
   substance_mechanisms_path <- "data/procdata/metadata/substance_mechanisms.tsv"
   fetch_metadata_path <- "data/rawdata/adcdb_fetch_metadata.json"
   config_path <- "config/pipeline.yaml"
-  output_path <- "data/results/adcdb_MultiAssayExperiment.rds"
-  dataset_id <- "adcdb"
+  output_path <- "data/results/HDD_v2.1_ADCdb_MultiAssayExperiment.rds"
+  dataset_id <- "HDD_v2.1_ADCdb"
   dataset_version <- "v1.0.0"
   raw_json_path <- "data/rawdata/adcdb_results.json"
 }

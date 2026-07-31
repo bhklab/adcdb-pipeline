@@ -2,6 +2,7 @@ suppressPackageStartupMessages({
   library(jsonlite)
   library(MultiAssayExperiment)
   library(S4Vectors)
+  library(SummarizedExperiment)
   library(yaml)
 })
 
@@ -41,11 +42,11 @@ validate_component_metadata <- function(
   if (any(is.na(component_ids)) || anyDuplicated(component_ids) > 0L) {
     stopf("%s metadata IDs must be unique and non-missing", component)
   }
-  if (any(is.na(adc_component_ids))) {
-    stopf("colData contains missing %s values", key_column)
-  }
 
-  missing_components <- setdiff(adc_component_ids, component_ids)
+  missing_components <- setdiff(
+    adc_component_ids[!is.na(adc_component_ids)],
+    component_ids
+  )
   if (length(missing_components) > 0L) {
     stopf(
       "%s metadata is missing IDs referenced by colData: %s",
@@ -75,6 +76,85 @@ validate_adc_metadata <- function(coldata, metadata_table, table_name) {
   }
 
   invisible(TRUE)
+}
+
+build_embedding_experiment <- function(
+  joint_embeddings,
+  embeddings_config
+) {
+  id_column <- "ADCdb.ADC.ID"
+  if (!(id_column %in% names(joint_embeddings))) {
+    stopf("Joint embeddings are missing %s", id_column)
+  }
+
+  adc_ids <- as.character(joint_embeddings[[id_column]])
+  if (any(is.na(adc_ids)) || anyDuplicated(adc_ids) > 0L) {
+    stopf("Joint embedding ADC IDs must be unique and non-missing")
+  }
+
+  feature_names <- setdiff(names(joint_embeddings), id_column)
+  if (length(feature_names) == 0L) {
+    stopf("Joint embeddings contain no embedding features")
+  }
+  valid_feature_names <- grepl(
+    "^(Antibody|Payload)\\.Emb-[0-9]+$",
+    feature_names
+  )
+  if (!all(valid_feature_names)) {
+    stopf(
+      "Unexpected joint embedding feature names: %s",
+      paste(feature_names[!valid_feature_names], collapse = ", ")
+    )
+  }
+
+  numeric_embeddings <- lapply(
+    joint_embeddings[feature_names],
+    function(values) suppressWarnings(as.numeric(values))
+  )
+  invalid_numeric <- vapply(
+    seq_along(numeric_embeddings),
+    function(index) {
+      values <- numeric_embeddings[[index]]
+      any(is.na(values)) || any(!is.finite(values))
+    },
+    logical(1L)
+  )
+  if (any(invalid_numeric)) {
+    stopf(
+      "Embedding features contain missing or non-finite values: %s",
+      paste(feature_names[invalid_numeric], collapse = ", ")
+    )
+  }
+
+  embedding_matrix <- t(as.matrix(as.data.frame(numeric_embeddings)))
+  row.names(embedding_matrix) <- feature_names
+  colnames(embedding_matrix) <- adc_ids
+  storage.mode(embedding_matrix) <- "double"
+
+  component <- sub("\\.Emb-[0-9]+$", "", feature_names)
+  dimension <- as.integer(sub("^.+\\.Emb-", "", feature_names))
+  model <- ifelse(
+    component == "Antibody",
+    embeddings_config$antibody_model,
+    embeddings_config$small_molecule_model
+  )
+  readout <- ifelse(
+    component == "Antibody",
+    embeddings_config$antibody_readout,
+    embeddings_config$small_molecule_readout
+  )
+  embedding_rowdata <- S4Vectors::DataFrame(
+    Component = component,
+    Dimension = dimension,
+    Model = model,
+    Readout = readout,
+    row.names = feature_names
+  )
+
+  SummarizedExperiment::SummarizedExperiment(
+    assays = list(embeddings = embedding_matrix),
+    rowData = embedding_rowdata
+  )
 }
 
 to_logical <- function(values, field) {
@@ -223,6 +303,8 @@ if (exists("snakemake")) {
   linker_metadata_path <- snakemake@input[["linker_metadata"]]
   substance_metadata_path <- snakemake@input[["substance_metadata"]]
   substance_mechanisms_path <- snakemake@input[["substance_mechanisms"]]
+  joint_embeddings_path <- snakemake@input[["joint_embeddings"]]
+  embedding_coverage_path <- snakemake@input[["embedding_coverage"]]
   fetch_metadata_path <- snakemake@input[["fetch_metadata"]]
   config_path <- snakemake@input[["configfile"]]
   output_path <- snakemake@output[["mae_rds"]]
@@ -236,11 +318,14 @@ if (exists("snakemake")) {
   linker_metadata_path <- "data/procdata/metadata/linker_metadata.tsv"
   substance_metadata_path <- "data/procdata/metadata/substance_metadata.tsv"
   substance_mechanisms_path <- "data/procdata/metadata/substance_mechanisms.tsv"
+  joint_embeddings_path <- "data/procdata/embeddings/joint_embeddings.tsv"
+  embedding_coverage_path <-
+    "data/procdata/embeddings/embedding_coverage.tsv"
   fetch_metadata_path <- "data/rawdata/adcdb_fetch_metadata.json"
   config_path <- "config/pipeline.yaml"
-  output_path <- "data/results/HDD_v2.1_ADCdb_MultiAssayExperiment.rds"
-  dataset_id <- "HDD_v2.1_ADCdb"
-  dataset_version <- "v1.0.0"
+  output_path <- "data/results/HDD_v2.3_ADCdb_MultiAssayExperiment.rds"
+  dataset_id <- "HDD_v2.3_ADCdb"
+  dataset_version <- "2.3.0"
   raw_json_path <- "data/rawdata/adcdb_results.json"
 }
 
@@ -263,6 +348,8 @@ payload_metadata <- read_tsv(payload_metadata_path)
 linker_metadata <- read_tsv(linker_metadata_path)
 substance_metadata <- read_tsv(substance_metadata_path)
 substance_mechanisms <- read_tsv(substance_mechanisms_path)
+joint_embeddings <- read_tsv(joint_embeddings_path)
+embedding_coverage <- read_tsv(embedding_coverage_path)
 
 coldata <- apply_coldata_types(coldata)
 for (column in names(antibody_metadata)) {
@@ -293,11 +380,57 @@ validate_component_metadata(coldata, payload_metadata, "Payload")
 validate_component_metadata(coldata, linker_metadata, "Linker")
 validate_adc_metadata(coldata, substance_metadata, "Substance.Metadata")
 
-mae <- MultiAssayExperiment::MultiAssayExperiment()
-mae_coldata <- S4Vectors::DataFrame(coldata, row.names = row.names(coldata))
+if (
+  !identical(
+    as.character(embedding_coverage$ADCdb.ADC.ID),
+    row.names(coldata)
+  )
+) {
+  stopf("Embedding coverage ADC IDs must match colData in the same order")
+}
+embedded_adc_ids <- as.character(joint_embeddings$ADCdb.ADC.ID)
+unknown_embedded_adc_ids <- setdiff(embedded_adc_ids, row.names(coldata))
+if (length(unknown_embedded_adc_ids) > 0L) {
+  stopf(
+    "Joint embeddings contain ADC IDs absent from colData: %s",
+    paste(unknown_embedded_adc_ids, collapse = ", ")
+  )
+}
+coverage_available <- to_logical(
+  embedding_coverage$Embedding.Available,
+  "Embedding.Available"
+)
+if (
+  !setequal(
+    embedded_adc_ids,
+    embedding_coverage$ADCdb.ADC.ID[coverage_available]
+  )
+) {
+  stopf("Joint embedding IDs disagree with embedding coverage")
+}
 
-# The MAE constructor drops colData rows that are not represented in sampleMap.
-# ADCdb is metadata-only, so keep a valid empty-experiment MAE and preserve colData.
+embedding_experiment <- build_embedding_experiment(
+  joint_embeddings,
+  config$embeddings
+)
+mae_coldata <- S4Vectors::DataFrame(coldata, row.names = row.names(coldata))
+embedding_sample_map <- S4Vectors::DataFrame(
+  assay = factor(
+    rep("ADC.Embeddings", length(embedded_adc_ids)),
+    levels = "ADC.Embeddings"
+  ),
+  primary = embedded_adc_ids,
+  colname = embedded_adc_ids
+)
+
+mae <- MultiAssayExperiment::MultiAssayExperiment(
+  experiments = list(ADC.Embeddings = embedding_experiment),
+  colData = mae_coldata,
+  sampleMap = embedding_sample_map
+)
+
+# The constructor drops colData rows without embeddings. Preserve all ADCdb
+# records while sampleMap identifies the subset represented in the assay.
 methods::slot(mae, "colData") <- mae_coldata
 
 S4Vectors::metadata(mae) <- list(
@@ -328,11 +461,21 @@ S4Vectors::metadata(mae) <- list(
   Substance.Mechanisms = S4Vectors::DataFrame(substance_mechanisms)
 )
 
-if (length(MultiAssayExperiment::experiments(mae)) != 0L) {
-  stopf("ADCdb MAE should not contain assay experiments")
+if (
+  !identical(
+    names(MultiAssayExperiment::experiments(mae)),
+    "ADC.Embeddings"
+  )
+) {
+  stopf("ADCdb MAE must contain exactly the ADC.Embeddings experiment")
 }
-if (nrow(MultiAssayExperiment::sampleMap(mae)) != 0L) {
-  stopf("ADCdb metadata-only MAE should have an empty sampleMap")
+if (
+  !identical(
+    as.character(MultiAssayExperiment::sampleMap(mae)$primary),
+    embedded_adc_ids
+  )
+) {
+  stopf("MAE sampleMap primary IDs do not match joint embedding ADC IDs")
 }
 if (
   !identical(row.names(MultiAssayExperiment::colData(mae)), row.names(coldata))

@@ -1,6 +1,9 @@
 rawdata/*
 !rawdata/
 !rawdata/README.md
+!rawdata/metadata/
+rawdata/metadata/*
+!rawdata/metadata/arpa_adapt_agents_latest.csv
 
 procdata/*
 !procdata/

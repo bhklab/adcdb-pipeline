@@ -4,6 +4,7 @@ def normalize_path(value):
 
 paths_cfg = dict(config["paths"])
 dataset_cfg = dict(config["dataset"])
+embeddings_cfg = dict(config["embeddings"])
 
 paths_cfg["raw_dir"] = config.get("raw_dir", paths_cfg["raw_dir"])
 paths_cfg["proc_dir"] = config.get("proc_dir", paths_cfg["proc_dir"])
@@ -15,18 +16,26 @@ RESULTS_DIR = normalize_path(paths_cfg["results_dir"])
 PROC_METADATA_DIR = f"{PROC_DIR}/metadata"
 
 DATASET_ID = dataset_cfg.get("id", "adcdb")
-DATASET_VERSION = str(dataset_cfg.get("version", "v1.0.0"))
-ANNOTATIONDB_API = config.get("annotationdb_api", "https://annotationdb.bhklab.ca").rstrip("/")
+DATASET_VERSION = str(dataset_cfg.get("version", "2.3.0"))
+ANNOTATIONDB_API = config["annotationdb"]["base_url"].rstrip("/")
 ADC_ALL_JSON = f"{RAW_DIR}/{dataset_cfg.get('all_json', 'adcdb_all.json')}"
 RAW_JSON = f"{RAW_DIR}/{dataset_cfg.get('raw_json', 'adcdb_results.json')}"
-FETCH_METADATA_JSON = f"{RAW_DIR}/{dataset_cfg.get('fetch_metadata_json', 'adcdb_fetch_metadata.json')}"
+FETCH_METADATA_JSON = (
+    f"{RAW_DIR}/{dataset_cfg.get('fetch_metadata_json', 'adcdb_fetch_metadata.json')}"
+)
 
 COLDATA_RAW = f"{PROC_METADATA_DIR}/colData_raw.tsv"
 ANTIBODY_METADATA = f"{PROC_METADATA_DIR}/antibody_metadata.tsv"
 PAYLOAD_METADATA = f"{PROC_METADATA_DIR}/payload_metadata.tsv"
 LINKER_METADATA = f"{PROC_METADATA_DIR}/linker_metadata.tsv"
+COMPONENT_CONFLICTS = f"{PROC_METADATA_DIR}/component_conflicts.tsv"
 SUBSTANCE_METADATA = f"{PROC_METADATA_DIR}/substance_metadata.tsv"
 SUBSTANCE_MECHANISMS = f"{PROC_METADATA_DIR}/substance_mechanisms.tsv"
+EMBEDDINGS_DIR = f"{PROC_DIR}/embeddings"
+ANTIBODY_EMBEDDINGS = f"{EMBEDDINGS_DIR}/antibody_embeddings.tsv"
+PAYLOAD_EMBEDDINGS = f"{EMBEDDINGS_DIR}/payload_embeddings.tsv"
+JOINT_EMBEDDINGS = f"{EMBEDDINGS_DIR}/joint_embeddings.tsv"
+EMBEDDING_COVERAGE = f"{EMBEDDINGS_DIR}/embedding_coverage.tsv"
 
 MAE_RDS = f"{RESULTS_DIR}/{DATASET_ID}_MultiAssayExperiment.rds"
 TABLE_DIR = f"{RESULTS_DIR}/{DATASET_ID}_tables"
@@ -59,6 +68,7 @@ rule process_adcdb:
         antibody_metadata=ANTIBODY_METADATA,
         payload_metadata=PAYLOAD_METADATA,
         linker_metadata=LINKER_METADATA,
+        component_conflicts=COMPONENT_CONFLICTS,
         substance_metadata=SUBSTANCE_METADATA,
         substance_mechanisms=SUBSTANCE_MECHANISMS,
     params:
@@ -74,6 +84,31 @@ rule process_adcdb:
         "scripts/process_adcdb.R"
 
 
+rule make_embeddings:
+    input:
+        coldata=COLDATA_RAW,
+        antibody_metadata=ANTIBODY_METADATA,
+        payload_metadata=PAYLOAD_METADATA,
+    output:
+        antibody_embeddings=ANTIBODY_EMBEDDINGS,
+        payload_embeddings=PAYLOAD_EMBEDDINGS,
+        joint_embeddings=JOINT_EMBEDDINGS,
+        coverage=EMBEDDING_COVERAGE,
+    params:
+        small_mol_model=embeddings_cfg.get(
+            "small_molecule_model", "seyonec/ChemBERTa-zinc-base-v1"
+        ),
+        antibody_model=embeddings_cfg.get(
+            "antibody_model", "alchemab/antiberta2"
+        ),
+        small_mol_readout=embeddings_cfg.get(
+            "small_molecule_readout", "mean"
+        ),
+        antibody_readout=embeddings_cfg.get("antibody_readout", "mean"),
+    script:
+        "scripts/make_embeddings.py"
+
+
 rule build_multiassayexperiment:
     input:
         coldata=COLDATA_RAW,
@@ -82,6 +117,8 @@ rule build_multiassayexperiment:
         linker_metadata=LINKER_METADATA,
         substance_metadata=SUBSTANCE_METADATA,
         substance_mechanisms=SUBSTANCE_MECHANISMS,
+        joint_embeddings=JOINT_EMBEDDINGS,
+        embedding_coverage=EMBEDDING_COVERAGE,
         fetch_metadata=FETCH_METADATA_JSON,
         configfile="config/pipeline.yaml",
     output:
@@ -112,7 +149,7 @@ rule archive_mae_tables:
         """
         set -euo pipefail
         mkdir -p "$(dirname "{output.archive}")"
-        COPYFILE_DISABLE=1 tar -C "{RESULTS_DIR}" -cf - "$(basename "{input.outdir}")" | gzip -9 > "{output.archive}"
+        tar -C "{RESULTS_DIR}" -cf - "$(basename "{input.outdir}")" | gzip -9 >"{output.archive}"
         """
 
 
@@ -122,6 +159,11 @@ rule process:
         ANTIBODY_METADATA,
         PAYLOAD_METADATA,
         LINKER_METADATA,
+        COMPONENT_CONFLICTS,
         SUBSTANCE_METADATA,
         SUBSTANCE_MECHANISMS,
+        ANTIBODY_EMBEDDINGS,
+        PAYLOAD_EMBEDDINGS,
+        JOINT_EMBEDDINGS,
+        EMBEDDING_COVERAGE,
         MAE_RDS,

@@ -2,9 +2,23 @@
 .pixi/
 .snakemake/
 .quarto/
+scratch/
+site/
 
 __pycache__/
 *.py[cod]
 
+workflow/qc/*_files/
+workflow/qc/*_cache/
 qc/*_files/
 qc/*.html
+
+data/rawdata/*
+!data/rawdata/README.md
+!data/rawdata/metadata/
+data/rawdata/metadata/*
+!data/rawdata/metadata/arpa_adapt_agents_latest.csv
+data/procdata/*
+!data/procdata/README.md
+data/results/*
+!data/results/README.md

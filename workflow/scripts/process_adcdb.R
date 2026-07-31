@@ -1,5 +1,6 @@
 suppressPackageStartupMessages({
   library(jsonlite)
+  library(yaml)
 })
 
 stopf <- function(message, ...) {
@@ -373,27 +374,44 @@ build_scalar_frame <- function(rows, fields) {
   frame
 }
 
-check_component_consistency <- function(rows, fields, id_field) {
+find_component_conflicts <- function(rows, fields, id_field) {
   ids <- values_for_field(rows, id_field)
-  if (any(is.na(ids))) {
-    stopf("%s contains missing component IDs", id_field)
-  }
+  complete_ids <- !is.na(ids)
+  rows <- rows[complete_ids]
+  ids <- ids[complete_ids]
 
+  conflicts <- list()
   for (id in unique(ids)) {
     group_indexes <- which(ids == id)
     for (field in fields) {
       values <- values_for_field(rows[group_indexes], field)
       values <- unique(values[!is.na(values) & nzchar(trimws(values))])
       if (length(values) > 1L) {
-        stopf(
-          "%s=%s has conflicting values for %s",
-          id_field,
-          id,
-          field
+        conflicts[[length(conflicts) + 1L]] <- data.frame(
+          Component = sub("_id$", "", id_field),
+          Component.ID = id,
+          Raw.Field = field,
+          Selected.Value = values[[1L]],
+          Conflicting.Values = paste(values, collapse = " | "),
+          stringsAsFactors = FALSE,
+          check.names = FALSE
         )
       }
     }
   }
+
+  if (!length(conflicts)) {
+    return(data.frame(
+      Component = character(),
+      Component.ID = character(),
+      Raw.Field = character(),
+      Selected.Value = character(),
+      Conflicting.Values = character(),
+      stringsAsFactors = FALSE,
+      check.names = FALSE
+    ))
+  }
+  do.call(rbind, conflicts)
 }
 
 build_component_metadata <- function(rows, all_fields, prefix) {
@@ -406,9 +424,9 @@ build_component_metadata <- function(rows, all_fields, prefix) {
     setdiff(fields, c(id_field, name_field))
   ))
 
-  check_component_consistency(rows, fields, id_field)
+  conflicts <- find_component_conflicts(rows, fields, id_field)
   ids <- values_for_field(rows, id_field)
-  unique_ids <- unique(ids)
+  unique_ids <- unique(ids[!is.na(ids)])
 
   records <- lapply(unique_ids, function(id) {
     group <- rows[ids == id]
@@ -419,7 +437,10 @@ build_component_metadata <- function(rows, all_fields, prefix) {
     as.data.frame(values, stringsAsFactors = FALSE, check.names = FALSE)
   })
 
-  do.call(rbind, records)
+  list(
+    metadata = do.call(rbind, records),
+    conflicts = conflicts
+  )
 }
 
 substance_scalar <- function(substance_data, field) {
@@ -564,6 +585,7 @@ if (exists("snakemake")) {
     antibody_metadata = snakemake@output[["antibody_metadata"]],
     payload_metadata = snakemake@output[["payload_metadata"]],
     linker_metadata = snakemake@output[["linker_metadata"]],
+    component_conflicts = snakemake@output[["component_conflicts"]],
     substance_metadata = snakemake@output[["substance_metadata"]],
     substance_mechanisms = snakemake@output[["substance_mechanisms"]]
   )
@@ -578,22 +600,25 @@ if (exists("snakemake")) {
     ]]
   )
 } else {
+  config <- yaml::read_yaml("config/pipeline.yaml", eval.expr = FALSE)
   raw_json <- "data/rawdata/adcdb_results.json"
   output_paths <- list(
     coldata = "data/procdata/metadata/colData_raw.tsv",
     antibody_metadata = "data/procdata/metadata/antibody_metadata.tsv",
     payload_metadata = "data/procdata/metadata/payload_metadata.tsv",
     linker_metadata = "data/procdata/metadata/linker_metadata.tsv",
+    component_conflicts = "data/procdata/metadata/component_conflicts.tsv",
     substance_metadata = "data/procdata/metadata/substance_metadata.tsv",
     substance_mechanisms = "data/procdata/metadata/substance_mechanisms.tsv"
   )
   expected <- list(
-    adc = 225L,
-    antibody = 196L,
-    payload = 69L,
-    linker = 86L,
-    substance = 122L,
-    substance_mechanism = 19L
+    adc = config$dataset$expected_adc_count,
+    antibody = config$dataset$expected_antibody_count,
+    payload = config$dataset$expected_payload_count,
+    linker = config$dataset$expected_linker_count,
+    substance = config$dataset$expected_substance_count,
+    substance_mechanism =
+      config$dataset$expected_substance_mechanism_count
   )
 }
 
@@ -681,9 +706,42 @@ coldata <- move_columns_after(
   "ADCdb.ADC.DAR"
 )
 
-antibody_metadata <- build_component_metadata(rows, exported_fields, "antibody")
-payload_metadata <- build_component_metadata(rows, exported_fields, "payload")
-linker_metadata <- build_component_metadata(rows, exported_fields, "linker")
+antibody_result <- build_component_metadata(
+  rows,
+  exported_fields,
+  "antibody"
+)
+payload_result <- build_component_metadata(rows, exported_fields, "payload")
+linker_result <- build_component_metadata(rows, exported_fields, "linker")
+antibody_metadata <- antibody_result$metadata
+payload_metadata <- payload_result$metadata
+linker_metadata <- linker_result$metadata
+component_conflicts <- do.call(
+  rbind,
+  list(
+    antibody_result$conflicts,
+    payload_result$conflicts,
+    linker_result$conflicts
+  )
+)
+critical_conflicts <- grepl(
+  "(sequence|smiles)",
+  component_conflicts$Raw.Field,
+  ignore.case = TRUE
+)
+if (any(critical_conflicts)) {
+  stopf(
+    "Embedding-critical component conflicts found: %s",
+    paste(
+      paste0(
+        component_conflicts$Component.ID[critical_conflicts],
+        "/",
+        component_conflicts$Raw.Field[critical_conflicts]
+      ),
+      collapse = ", "
+    )
+  )
+}
 antibody_metadata <- split_parenthetical_column(
   antibody_metadata,
   "ADCdb.Antibody.Type",
@@ -717,5 +775,6 @@ write_tsv(coldata, output_paths$coldata)
 write_tsv(antibody_metadata, output_paths$antibody_metadata)
 write_tsv(payload_metadata, output_paths$payload_metadata)
 write_tsv(linker_metadata, output_paths$linker_metadata)
+write_tsv(component_conflicts, output_paths$component_conflicts)
 write_tsv(substance_metadata, output_paths$substance_metadata)
 write_tsv(substance_mechanisms, output_paths$substance_mechanisms)

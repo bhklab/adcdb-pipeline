@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install Pixi
+        uses: prefix-dev/setup-pixi@v0.10.0
+        with:
+          cache: true
+          environments: default docs
+
+      - name: Dry-run pipeline
+        run: pixi run pipeline -- --dry-run
+
+      - name: Build documentation
+        run: pixi run --environment docs mkdocs build -f mkdocs.yaml --strict

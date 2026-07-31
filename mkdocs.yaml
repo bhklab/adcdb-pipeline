@@ -1,0 +1,10 @@
+site_name: ADCdb Curation Pipeline for HDD v2.3
+docs_dir: docs
+nav:
+  - Home: README.md
+  - Data sources: data_sources.md
+  - Development notes: devnotes.md
+  - MAE structure: mae.md
+  - QC report: adcdb_qc.html
+theme:
+  name: readthedocs

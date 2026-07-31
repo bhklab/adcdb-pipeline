@@ -3,18 +3,25 @@ paths:
   proc_dir: data/procdata
   results_dir: data/results
 
-annotationdb_api: https://annotationdb.bhklab.ca
+annotationdb:
+  base_url: https://annotationdb.bhklab.ca
+
+embeddings:
+  antibody_model: alchemab/antiberta2
+  small_molecule_model: seyonec/ChemBERTa-zinc-base-v1
+  antibody_readout: mean
+  small_molecule_readout: mean
 
 dataset:
-  id: HDD_v2.1_ADCdb
-  version: v1.0.0
+  id: HDD_v2.3_ADCdb
+  version: 2.3.0
   raw_json: adcdb_results.json
   all_json: adcdb_all.json
   fetch_metadata_json: adcdb_fetch_metadata.json
   adc_many_batch_size: 50
-  expected_adc_count: 225
-  expected_antibody_count: 196
-  expected_payload_count: 69
-  expected_linker_count: 86
-  expected_substance_count: 122
+  expected_adc_count: 557
+  expected_antibody_count: 253
+  expected_payload_count: 124
+  expected_linker_count: 95
+  expected_substance_count: 159
   expected_substance_mechanism_count: 19

@@ -3,18 +3,11 @@ name = "adcdb-pipeline"
 authors = [
     "Michael Tran <michaelcao-anh.tran@uhn.ca>",
 ]
-description = "Pipeline to curate ADCdb antibody-drug conjugate metadata into a MultiAssayExperiment"
+description = "Pipeline to curate ADCdb antibody-drug conjugate metadata for HDD v2.3"
 license = "MIT"
 channels = ["conda-forge", "bioconda"]
 platforms = ["osx-arm64", "linux-64"]
-version = "1.0.0"
-
-[activation]
-env.CONFIG = "${PIXI_PROJECT_ROOT}/config"
-env.RAWDATA = "${PIXI_PROJECT_ROOT}/data/rawdata"
-env.PROCDATA = "${PIXI_PROJECT_ROOT}/data/procdata"
-env.RESULTS = "${PIXI_PROJECT_ROOT}/data/results"
-env.SCRIPTS = "${PIXI_PROJECT_ROOT}/workflow/scripts"
+version = "2.3.0"
 
 [dependencies]
 python = ">=3.13,<3.14"
@@ -27,7 +20,27 @@ r-knitr = "*"
 r-tidyverse = ">=2.0.0,<3"
 bioconductor-multiassayexperiment = "*"
 bioconductor-s4vectors = "*"
+pandas = ">=2.3.3,<3"
+numpy = ">=2.5.1,<3"
+transformers = ">=5.14.1,<6"
+pytorch = ">=2.13.0,<3"
+tqdm = ">=4.70.0,<5"
+bioconductor-summarizedexperiment = ">=1.40.0,<2"
+r-uwot = ">=0.2.4,<0.3"
+r-glmnet = ">=5.0,<6"
+r-randomforest = ">=4.7_1.2,<5"
+r-ggrepel = ">=0.9.8,<0.10"
 
 [tasks]
-run = "snakemake -c 1"
-knit-qc = "Rscript -e \"rmarkdown::render('qc/adcdb_qc.Rmd', output_dir = 'qc', knit_root_dir = getwd())\""
+pipeline = "snakemake -c 1"
+qc = "Rscript -e \"rmarkdown::render('workflow/qc/adcdb_qc.Rmd', output_file = 'adcdb_qc.html', output_dir = 'docs', knit_root_dir = getwd())\""
+zipup = "tar -C data/results -cf - HDD_v2.3_ADCdb_tables | gzip -9 > data/results/HDD_v2.3_ADCdb_tables.tar.gz"
+
+[pypi-dependencies]
+rjieba = ">=0.2.1, <0.3"
+
+[feature.docs.dependencies]
+mkdocs = "*"
+
+[environments]
+docs = ["docs"]

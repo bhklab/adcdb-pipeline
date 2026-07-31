@@ -1,0 +1,1546 @@
+---
+title: "ADCdb MAE QC"
+author: "Michael Tran"
+date: "`r format(Sys.Date(), '%Y-%m-%d')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    code_folding: show
+---
+
+This report inspects the final `MultiAssayExperiment` containing ADCdb
+antibody-drug conjugate metadata and ADC-level neural embeddings. ADC metadata
+live in `colData`, the embedding matrix is mapped to those ADC records through
+`sampleMap`, and component/substance annotations remain in MAE metadata tables.
+
+## Setup
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  warning = FALSE,
+  fig.width = 8,
+  fig.height = 5
+)
+suppressPackageStartupMessages({
+  library(MultiAssayExperiment)
+  library(SummarizedExperiment)
+  library(dplyr)
+  library(ggplot2)
+  library(ggrepel)
+  library(glmnet)
+  library(knitr)
+  library(randomForest)
+  library(stringr)
+  library(tibble)
+  library(uwot)
+})
+
+theme_set(theme_minimal(base_size = 12))
+
+project_root <- normalizePath(
+  if (dir.exists("data/results")) "." else "..",
+  winslash = "/",
+  mustWork = TRUE
+)
+knitr::opts_knit$set(root.dir = project_root)
+
+mae_path <- file.path(
+  project_root,
+  "data",
+  "results",
+  "HDD_v2.3_ADCdb_MultiAssayExperiment.rds"
+)
+embedding_coverage_path <- file.path(
+  project_root,
+  "data",
+  "procdata",
+  "embeddings",
+  "embedding_coverage.tsv"
+)
+arpa_agents_path <- file.path(
+  project_root,
+  "data",
+  "rawdata",
+  "metadata",
+  "arpa_adapt_agents_latest.csv"
+)
+
+as_tbl <- function(value) {
+  tibble::as_tibble(as.data.frame(value, check.names = FALSE))
+}
+
+fmt_count <- function(x) {
+  format(x, big.mark = ",", scientific = FALSE, trim = TRUE)
+}
+
+fmt_number <- function(x, digits = 2) {
+  format(round(x, digits), big.mark = ",", scientific = FALSE, trim = TRUE)
+}
+
+fmt_percent <- function(x, digits = 1) {
+  paste0(format(round(x, digits), nsmall = digits, trim = TRUE), "%")
+}
+
+is_present <- function(x) {
+  !is.na(x) & nzchar(trimws(as.character(x)))
+}
+
+top_component <- function(coldata, id_column, name_column, n = 10L) {
+  coldata |>
+    filter(is_present(.data[[id_column]])) |>
+    count(
+      .data[[id_column]],
+      .data[[name_column]],
+      name = "ADCs",
+      sort = TRUE
+    ) |>
+    rename(Component.ID = all_of(id_column), Component.Name = all_of(name_column)) |>
+    slice_head(n = n)
+}
+```
+
+## Load the MAE
+
+```{r load-data}
+if (!file.exists(mae_path)) {
+  stop("MAE file not found: ", mae_path, call. = FALSE)
+}
+if (!file.exists(embedding_coverage_path)) {
+  stop(
+    "Embedding coverage file not found: ",
+    embedding_coverage_path,
+    call. = FALSE
+  )
+}
+if (!file.exists(arpa_agents_path)) {
+  stop(
+    "ARPA-H ADAPT agents-of-interest CSV not found: ",
+    arpa_agents_path,
+    call. = FALSE
+  )
+}
+
+mae <- readRDS(mae_path)
+embedding_coverage <- readr::read_tsv(
+  embedding_coverage_path,
+  show_col_types = FALSE
+)
+embedding_coverage_logical_fields <- c(
+  "Heavy.Chain.Available",
+  "Light.Chain.Available",
+  "Payload.SMILES.Available",
+  "Payload.Within.Token.Limit",
+  "Embedding.Available"
+)
+embedding_coverage <- embedding_coverage |>
+  mutate(across(
+    all_of(embedding_coverage_logical_fields),
+    ~ tolower(as.character(.x)) == "true"
+  ))
+arpa_agents <- readr::read_csv(
+  arpa_agents_path,
+  show_col_types = FALSE
+)
+mae_metadata <- S4Vectors::metadata(mae)
+coldata <- as_tbl(MultiAssayExperiment::colData(mae))
+embedding_experiment <- MultiAssayExperiment::experiments(
+  mae
+)[["ADC.Embeddings"]]
+embedding_assay <- SummarizedExperiment::assay(
+  embedding_experiment,
+  "embeddings"
+)
+embedding_rowdata <- as_tbl(
+  SummarizedExperiment::rowData(embedding_experiment)
+) |>
+  mutate(Embedding.Feature = row.names(embedding_assay), .before = 1L)
+sample_map <- as_tbl(MultiAssayExperiment::sampleMap(mae))
+antibody_metadata <- as_tbl(mae_metadata[["Antibody.Metadata"]])
+payload_metadata <- as_tbl(mae_metadata[["Payload.Metadata"]])
+linker_metadata <- as_tbl(mae_metadata[["Linker.Metadata"]])
+substance_metadata <- as_tbl(mae_metadata[["Substance.Metadata"]])
+substance_mechanisms <- as_tbl(mae_metadata[["Substance.Mechanisms"]])
+valid <- validObject(mae, test = TRUE)
+
+mae
+```
+
+```{r schema-checks, include=FALSE}
+stopifnot(!("ADCdb.ADC.DAR.Status" %in% names(coldata)))
+stopifnot(!("ADCdb.ADC.Drug.To.Antibody.Ratio" %in% names(coldata)))
+stopifnot(all(c(
+  "ADCdb.ADC.DAR",
+  "ADCdb.ADC.DAR.Lower",
+  "ADCdb.ADC.DAR.Upper"
+) %in% names(coldata)))
+
+stopifnot(all(c(
+  "ADCdb.Antibody.Type.Full.Name",
+  "ADCdb.Antibody.Type"
+) %in% names(antibody_metadata)))
+stopifnot(all(c(
+  "ADCdb.Payload.Targets.Full.Name",
+  "ADCdb.Payload.Targets"
+) %in% names(payload_metadata)))
+
+stopifnot(!("ADCdb.Substance.Query.Field" %in% names(substance_metadata)))
+stopifnot(!any(stringr::str_detect(names(substance_mechanisms), "Comment")))
+stopifnot(all(c(
+  "ADCdb.Substance.Mechanism.Binding.Site.Note",
+  "ADCdb.Substance.Mechanism.Mechanism.Note",
+  "ADCdb.Substance.Mechanism.Selectivity.Note"
+) %in% names(substance_mechanisms)))
+
+metadata_names <- names(mae_metadata)
+stopifnot(!("Field.Coverage" %in% metadata_names))
+stopifnot(!("Raw.Field.Map" %in% metadata_names))
+stopifnot(identical(
+  names(MultiAssayExperiment::experiments(mae)),
+  "ADC.Embeddings"
+))
+stopifnot(identical(colnames(embedding_assay), sample_map$colname))
+stopifnot(identical(sample_map$primary, sample_map$colname))
+stopifnot(all(sample_map$primary %in% coldata$ADCdb.ADC.ID))
+stopifnot(identical(
+  embedding_coverage$ADCdb.ADC.ID,
+  coldata$ADCdb.ADC.ID
+))
+stopifnot(!anyNA(embedding_assay))
+stopifnot(all(is.finite(embedding_assay)))
+
+required_arpa_columns <- c(
+  "Name",
+  "Synonyms",
+  "Class",
+  "Cancer type(s)",
+  "ADCdb applicable",
+  "ADCdb match",
+  "ADCdb name",
+  "ADCdb ID",
+  "ADCdb matched alias",
+  "Standard of Care",
+  "Actively Pursuing"
+)
+missing_arpa_columns <- setdiff(required_arpa_columns, names(arpa_agents))
+if (length(missing_arpa_columns) > 0L) {
+  stop(
+    "ARPA-H ADAPT agents-of-interest CSV is missing columns: ",
+    paste(missing_arpa_columns, collapse = ", "),
+    call. = FALSE
+  )
+}
+stopifnot(nrow(arpa_agents) == 130L)
+
+arpa_adc_agents <- arpa_agents |>
+  filter(`ADCdb applicable` == "Yes")
+arpa_adc_matches <- arpa_adc_agents |>
+  filter(`ADCdb match` == "Yes")
+arpa_adc_misses <- arpa_adc_agents |>
+  filter(`ADCdb match` != "Yes")
+
+stopifnot(nrow(arpa_adc_agents) == 32L)
+stopifnot(nrow(arpa_adc_matches) == 23L)
+stopifnot(nrow(arpa_adc_misses) == 9L)
+stopifnot(all(is_present(arpa_adc_matches[["ADCdb ID"]])))
+stopifnot(!anyDuplicated(arpa_adc_matches[["ADCdb ID"]]))
+
+arpa_object_id_counts <- coldata |>
+  count(`ADCdb.ADC.ID`, name = "Object.Rows") |>
+  filter(`ADCdb.ADC.ID` %in% arpa_adc_matches[["ADCdb ID"]])
+stopifnot(nrow(arpa_object_id_counts) == nrow(arpa_adc_matches))
+stopifnot(all(arpa_object_id_counts$Object.Rows == 1L))
+
+arpa_matched_annotations <- arpa_adc_matches |>
+  transmute(
+    ARPA.Agent.Name = Name,
+    ARPA.Synonyms = Synonyms,
+    ARPA.Cancer.Types = `Cancer type(s)`,
+    ARPA.Standard.Of.Care = `Standard of Care`,
+    ARPA.Actively.Pursuing = `Actively Pursuing`,
+    `ADCdb.ADC.ID` = `ADCdb ID`,
+    ARPA.ADCdb.Name = `ADCdb name`,
+    ARPA.Matched.Alias = `ADCdb matched alias`
+  ) |>
+  left_join(
+    coldata |>
+      select(
+        `ADCdb.ADC.ID`,
+        `ADCdb.ADC.Name`,
+        `ADCdb.ADC.Phase`,
+        `ADCdb.ADC.Phase.Rank`,
+        `ADCdb.ADC.Therapeutic.Target.Full.Name`
+      ),
+    by = "ADCdb.ADC.ID"
+  ) |>
+  left_join(
+    embedding_coverage |>
+      select(`ADCdb.ADC.ID`, Embedding.Available),
+    by = "ADCdb.ADC.ID"
+  )
+
+stopifnot(nrow(arpa_matched_annotations) == 23L)
+stopifnot(sum(arpa_matched_annotations$Embedding.Available) == 19L)
+```
+
+## Dataset Overview
+
+ADCdb is represented as an ADC-level metadata dataset. One row in
+`colData(mae)` is one antibody-drug conjugate keyed by `ADCdb.ADC.ID`.
+
+ADCdb source metadata cover every curated ADC record. Embeddings are available
+only when both antibody chains and the payload isomeric SMILES are present;
+`sampleMap(mae)` records that subset without dropping metadata-only ADCs from
+`colData(mae)`.
+
+```{r overview-table}
+overview_tbl <- tibble(
+  quantity = c(
+    "Pipeline ID",
+    "Pipeline version",
+    "validObject",
+    "ADC records in colData",
+    "colData columns",
+    "Experiments",
+    "sampleMap rows",
+    "Embedding features",
+    "Embedded ADCs",
+    "Antibody metadata records",
+    "Payload metadata records",
+    "Linker metadata records",
+    "ADCs with substance_data",
+    "Substance mechanism records"
+  ),
+  value = c(
+    mae_metadata[["Pipeline"]][["ID"]],
+    mae_metadata[["Pipeline"]][["Version"]],
+    if (identical(valid, TRUE)) "TRUE" else paste(valid, collapse = "; "),
+    fmt_count(nrow(coldata)),
+    fmt_count(ncol(coldata)),
+    fmt_count(length(MultiAssayExperiment::experiments(mae))),
+    fmt_count(nrow(MultiAssayExperiment::sampleMap(mae))),
+    fmt_count(nrow(embedding_assay)),
+    fmt_count(ncol(embedding_assay)),
+    fmt_count(nrow(antibody_metadata)),
+    fmt_count(nrow(payload_metadata)),
+    fmt_count(nrow(linker_metadata)),
+    fmt_count(sum(substance_metadata[["ADCdb.Substance.Data.Available"]])),
+    fmt_count(nrow(substance_mechanisms))
+  )
+)
+
+kable(overview_tbl)
+```
+
+## Inspect the MAE Structure
+
+The object has one `SummarizedExperiment`, named `ADC.Embeddings`. Its columns
+are ADC records, its rows are model dimensions, and its single assay is named
+`embeddings`.
+
+```{r object-contents}
+mae
+
+experiments(mae)
+
+colnames(colData(mae))
+
+head(as.data.frame(sampleMap(mae)))
+
+names(metadata(mae))
+```
+
+```{r object-inventory}
+object_inventory <- tibble(
+  location = c(
+    "colData(mae)",
+    "experiments(mae)[['ADC.Embeddings']]",
+    "rowData(experiments(mae)[['ADC.Embeddings']])",
+    "metadata(mae)[['Antibody.Metadata']]",
+    "metadata(mae)[['Payload.Metadata']]",
+    "metadata(mae)[['Linker.Metadata']]",
+    "metadata(mae)[['Substance.Metadata']]",
+    "metadata(mae)[['Substance.Mechanisms']]"
+  ),
+  rows = c(
+    fmt_count(nrow(coldata)),
+    fmt_count(ncol(embedding_assay)),
+    fmt_count(nrow(embedding_rowdata)),
+    fmt_count(nrow(antibody_metadata)),
+    fmt_count(nrow(payload_metadata)),
+    fmt_count(nrow(linker_metadata)),
+    fmt_count(nrow(substance_metadata)),
+    fmt_count(nrow(substance_mechanisms))
+  ),
+  contents = c(
+    "ADC metadata, component foreign keys, parsed development status, and parsed DAR fields.",
+    "ADC-level joint antibody and payload embedding vectors.",
+    "Embedding component, dimension, model, and readout provenance.",
+    "Deduplicated antibody annotations keyed by ADCdb.Antibody.ID.",
+    "Deduplicated payload annotations keyed by ADCdb.Payload.ID.",
+    "Deduplicated linker annotations keyed by ADCdb.Linker.ID.",
+    "ADC-level AnnotationDB substance lookup fields.",
+    "Long-form mechanism rows from substance_data."
+  )
+)
+
+kable(object_inventory)
+```
+
+The flat table export mirrors these locations. ADC metadata are in
+`data/results/HDD_v2.3_ADCdb_tables/colData.tsv`, while the embedding assay and
+feature annotations are under `assays/` and `rowData/`.
+
+## ADC Metadata
+
+The `colData` table contains source ADC fields plus a small set of parsed
+convenience fields. Component IDs in `colData` are foreign keys into the
+component metadata tables.
+
+```{r column-groups}
+column_groups <- tibble::tibble(Field = names(coldata)) |>
+  mutate(
+    Group = case_when(
+      str_starts(Field, "ADCdb.ADC.DAR.") ~ "Parsed DAR fields",
+      Field %in% c(
+        "ADCdb.ADC.Phase.Rank",
+        "ADCdb.ADC.Terminated",
+        "ADCdb.ADC.FDA.Approved"
+      ) ~ "Parsed status fields",
+      str_starts(Field, "ADCdb.ADC.") ~ "ADC source fields",
+      str_starts(Field, "ADCdb.Antibody.") ~ "Antibody foreign keys",
+      str_starts(Field, "ADCdb.Payload.") ~ "Payload foreign keys",
+      str_starts(Field, "ADCdb.Linker.") ~ "Linker foreign keys",
+      TRUE ~ "Other"
+    )
+  )
+
+column_group_counts <- column_groups |>
+  count(group = Group, name = "columns", sort = TRUE)
+
+kable(column_group_counts)
+```
+
+```{r selected-columns}
+selected_columns <- tibble(
+  field = c(
+    "ADCdb.ADC.ID",
+    "ADCdb.ADC.Name",
+    "ADCdb.ADC.Phase",
+    "ADCdb.ADC.Phase.Rank",
+    "ADCdb.ADC.FDA.Approved",
+    "ADCdb.ADC.DAR",
+    "ADCdb.ADC.DAR.Lower",
+    "ADCdb.ADC.DAR.Upper",
+    "ADCdb.ADC.Therapeutic.Target.Full.Name",
+    "ADCdb.ADC.Therapeutic.Target",
+    "ADCdb.Antibody.ID",
+    "ADCdb.Payload.ID",
+    "ADCdb.Linker.ID"
+  ),
+  meaning = c(
+    "Stable ADC identifier.",
+    "ADC display name.",
+    "Development phase from AnnotationDB.",
+    "Ordered numeric phase rank for filtering and plotting.",
+    "Logical flag derived from phase and drug status text.",
+    "Normalized source DAR value.",
+    "Parsed lower DAR bound.",
+    "Parsed upper DAR bound.",
+    "Therapeutic target name with bracketed acronym removed.",
+    "Therapeutic target acronym extracted from brackets.",
+    "Foreign key into antibody metadata.",
+    "Foreign key into payload metadata.",
+    "Foreign key into linker metadata."
+  )
+)
+
+kable(selected_columns)
+```
+
+## Development Status
+
+```{r phase-counts}
+phase_counts <- coldata |>
+  count(
+    `ADCdb.ADC.Phase`,
+    `ADCdb.ADC.Phase.Rank`,
+    name = "ADCs",
+    sort = FALSE
+  ) |>
+  arrange(`ADCdb.ADC.Phase.Rank`, `ADCdb.ADC.Phase`)
+
+kable(phase_counts)
+```
+
+```{r phase-plot}
+ggplot(
+  phase_counts,
+  aes(
+    x = reorder(`ADCdb.ADC.Phase`, `ADCdb.ADC.Phase.Rank`),
+    y = ADCs
+  )
+) +
+  geom_col(fill = "#4477AA") +
+  labs(x = "ADC phase", y = "ADCs") +
+  theme_minimal(base_size = 12)
+```
+
+The funnel view presents the same mutually exclusive status categories. Segment
+width represents the number of ADC records in each category; it should not be
+read as longitudinal attrition of one cohort.
+
+```{r phase-funnel, fig.height=6.5}
+phase_order <- c(
+  "Investigative",
+  "Phase 1",
+  "Phase 2",
+  "Phase 3",
+  "Approved"
+)
+expected_phase_counts <- c(
+  "Investigative" = 256L,
+  "Phase 1" = 159L,
+  "Phase 2" = 84L,
+  "Phase 3" = 37L,
+  "Approved" = 21L
+)
+expected_arpa_phase_counts <- c(
+  "Investigative" = 0L,
+  "Phase 1" = 3L,
+  "Phase 2" = 7L,
+  "Phase 3" = 6L,
+  "Approved" = 7L
+)
+
+arpa_phase_counts <- arpa_matched_annotations |>
+  count(
+    Phase = `ADCdb.ADC.Phase`,
+    name = "ARPA.ADCs"
+  )
+
+funnel_counts <- phase_counts |>
+  transmute(
+    Phase = `ADCdb.ADC.Phase`,
+    Phase.Rank = `ADCdb.ADC.Phase.Rank`,
+    ADCs
+  ) |>
+  left_join(arpa_phase_counts, by = "Phase") |>
+  mutate(
+    ARPA.ADCs = tidyr::replace_na(ARPA.ADCs, 0L),
+    Phase = factor(Phase, levels = phase_order)
+  ) |>
+  arrange(Phase) |>
+  mutate(
+    Stage = row_number(),
+    Percent = ADCs / sum(ADCs) * 100,
+    Label = paste0(
+      Phase,
+      "\n",
+      fmt_count(ADCs),
+      " (",
+      fmt_percent(Percent),
+      "); ARPA: ",
+      fmt_count(ARPA.ADCs)
+    )
+  )
+
+observed_phase_counts <- stats::setNames(
+  funnel_counts$ADCs,
+  as.character(funnel_counts$Phase)
+)
+observed_arpa_phase_counts <- stats::setNames(
+  funnel_counts$ARPA.ADCs,
+  as.character(funnel_counts$Phase)
+)
+stopifnot(identical(observed_phase_counts, expected_phase_counts))
+stopifnot(identical(observed_arpa_phase_counts, expected_arpa_phase_counts))
+
+funnel_polygons <- bind_rows(lapply(
+  seq_len(nrow(funnel_counts)),
+  function(index) {
+    top_width <- funnel_counts$ADCs[index]
+    bottom_width <- if (index < nrow(funnel_counts)) {
+      funnel_counts$ADCs[index + 1L]
+    } else {
+      0
+    }
+    tibble(
+      x = c(
+        -top_width / 2,
+        top_width / 2,
+        bottom_width / 2,
+        -bottom_width / 2
+      ),
+      y = c(index - 1, index - 1, index, index),
+      Phase = funnel_counts$Phase[index]
+    )
+  }
+))
+
+phase_colours <- c(
+  "Investigative" = "#86B1DB",
+  "Phase 1" = "#00A9D6",
+  "Phase 2" = "#15A89C",
+  "Phase 3" = "#FFAA4A",
+  "Approved" = "#F43F6E"
+)
+
+ggplot(funnel_polygons, aes(x = x, y = y, group = Phase, fill = Phase)) +
+  geom_polygon(color = "white", linewidth = 1) +
+  geom_text(
+    data = funnel_counts,
+    aes(x = 0, y = Stage - 0.5, label = Label),
+    inherit.aes = FALSE,
+    lineheight = 0.95,
+    size = 3.5
+  ) +
+  scale_fill_manual(values = phase_colours, drop = FALSE) +
+  scale_y_reverse() +
+  coord_cartesian(clip = "off") +
+  labs(title = "ADC development-status distribution", fill = "ADC phase") +
+  theme_void(base_size = 12) +
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    legend.position = "bottom"
+  )
+```
+
+```{r flags-table}
+flag_summary <- tibble::tibble(
+  Metric = c("FDA approved ADCs", "Terminated ADCs"),
+  ADCs = c(
+    sum(coldata[["ADCdb.ADC.FDA.Approved"]]),
+    sum(coldata[["ADCdb.ADC.Terminated"]])
+  )
+)
+
+kable(flag_summary)
+```
+
+## ARPA-H ADAPT Agents of Interest
+
+The local ARPA-H ADAPT agents-of-interest snapshot contains 32 ADC-applicable agents.
+Stable ADCdb identifiers place 23 of them in this object, and 19 of those have
+complete model inputs and an embedding.
+
+```{r arpa-coverage-summary}
+arpa_coverage_summary <- tibble(
+  Metric = c(
+    "ADC records in the object",
+    "ARPA-H ADAPT ADC agents of interest",
+    "ARPA-H ADAPT ADCs present in the object",
+    "ARPA-H ADAPT ADCs absent from the object",
+    "Matched ARPA-H ADAPT ADCs with embeddings",
+    "Matched ARPA-H ADAPT ADCs as a share of the object"
+  ),
+  Value = c(
+    fmt_count(nrow(coldata)),
+    fmt_count(nrow(arpa_adc_agents)),
+    paste0(
+      fmt_count(nrow(arpa_adc_matches)),
+      " (",
+      fmt_percent(nrow(arpa_adc_matches) / nrow(arpa_adc_agents) * 100),
+      ")"
+    ),
+    fmt_count(nrow(arpa_adc_misses)),
+    paste0(
+      fmt_count(sum(arpa_matched_annotations$Embedding.Available)),
+      " of ",
+      fmt_count(nrow(arpa_matched_annotations)),
+      " (",
+      fmt_percent(
+        mean(arpa_matched_annotations$Embedding.Available) * 100
+      ),
+      ")"
+    ),
+    paste0(
+      fmt_count(nrow(arpa_matched_annotations)),
+      " of ",
+      fmt_count(nrow(coldata)),
+      " (",
+      fmt_percent(nrow(arpa_matched_annotations) / nrow(coldata) * 100),
+      ")"
+    )
+  )
+)
+
+kable(arpa_coverage_summary)
+```
+
+The matched table retains the ARPA-H ADAPT display name while using `ADCdb.ADC.ID` as
+the only join key.
+
+```{r arpa-matched-table}
+arpa_matched_table <- arpa_matched_annotations |>
+  transmute(
+    `ARPA agent` = ARPA.Agent.Name,
+    `ADCdb name` = `ADCdb.ADC.Name`,
+    `ADCdb ID` = `ADCdb.ADC.ID`,
+    Phase = `ADCdb.ADC.Phase`,
+    Target = `ADCdb.ADC.Therapeutic.Target.Full.Name`,
+    `Cancer context` = ARPA.Cancer.Types,
+    Embedded = Embedding.Available
+  ) |>
+  arrange(
+    desc(match(Phase, phase_order)),
+    `ARPA agent`
+  )
+
+kable(arpa_matched_table)
+```
+
+Nine ARPA-H ADAPT ADC agents do not have a source-declared ADCdb match in the snapshot.
+They remain visible here without attempting a fallback name or alias match.
+
+```{r arpa-unmatched-table}
+arpa_unmatched_table <- arpa_adc_misses |>
+  transmute(
+    `ARPA agent` = Name,
+    Synonyms,
+    `Cancer context` = `Cancer type(s)`
+  ) |>
+  arrange(`ARPA agent`)
+
+kable(arpa_unmatched_table)
+```
+
+## Drug-to-Antibody Ratio
+
+DAR values are stored in `ADCdb.ADC.DAR`. Numeric values are normalized to `X`,
+ranges are normalized to `X-Y`, and `Undisclosed` is preserved. Interpretable
+numeric values are also parsed into lower and upper numeric bounds.
+
+```{r dar-summary}
+dar_summary <- tibble::tibble(
+  Metric = c(
+    "Non-missing DAR values",
+    "Undisclosed DAR values",
+    "Parsed numeric DAR rows",
+    "Parsed DAR range rows"
+  ),
+  ADCs = c(
+    sum(!is.na(coldata[["ADCdb.ADC.DAR"]])),
+    sum(coldata[["ADCdb.ADC.DAR"]] == "Undisclosed", na.rm = TRUE),
+    sum(
+      !is.na(coldata[["ADCdb.ADC.DAR.Lower"]]) &
+        coldata[["ADCdb.ADC.DAR.Lower"]] == coldata[["ADCdb.ADC.DAR.Upper"]]
+    ),
+    sum(
+      !is.na(coldata[["ADCdb.ADC.DAR.Lower"]]) &
+        coldata[["ADCdb.ADC.DAR.Lower"]] != coldata[["ADCdb.ADC.DAR.Upper"]]
+    )
+  )
+)
+
+kable(dar_summary)
+```
+
+```{r dar-plot}
+dar_numeric <- coldata |>
+  filter(!is.na(`ADCdb.ADC.DAR.Lower`), !is.na(`ADCdb.ADC.DAR.Upper`)) |>
+  mutate(DAR.Midpoint = (`ADCdb.ADC.DAR.Lower` + `ADCdb.ADC.DAR.Upper`) / 2)
+
+ggplot(dar_numeric, aes(x = DAR.Midpoint)) +
+  geom_histogram(binwidth = 1, fill = "#66A61E", color = "white") +
+  labs(x = "Parsed DAR midpoint", y = "ADCs") +
+  theme_minimal(base_size = 12)
+```
+
+## Component Metadata
+
+The ADC table stores component foreign keys and display names directly in
+`colData`. Full annotations for each unique antibody, payload, and linker live
+in metadata side tables.
+
+```{r component-summary}
+antibody_usage <- coldata |>
+  filter(is_present(`ADCdb.Antibody.ID`)) |>
+  count(`ADCdb.Antibody.ID`)
+payload_usage <- coldata |>
+  filter(is_present(`ADCdb.Payload.ID`)) |>
+  count(`ADCdb.Payload.ID`)
+linker_usage <- coldata |>
+  filter(is_present(`ADCdb.Linker.ID`)) |>
+  count(`ADCdb.Linker.ID`)
+
+component_summary <- tibble::tibble(
+  Component = c("Antibody", "Payload", "Linker"),
+  Unique.Rows = c(nrow(antibody_metadata), nrow(payload_metadata), nrow(linker_metadata)),
+  Reused.Components = c(
+    sum(antibody_usage$n > 1L),
+    sum(payload_usage$n > 1L),
+    sum(linker_usage$n > 1L)
+  ),
+  Max.ADCs.Per.Component = c(
+    max(antibody_usage$n),
+    max(payload_usage$n),
+    max(linker_usage$n)
+  )
+)
+
+kable(component_summary)
+```
+
+```{r top-payloads-table}
+top_payloads <- top_component(
+  coldata,
+  "ADCdb.Payload.ID",
+  "ADCdb.Payload.Name",
+  n = 10L
+)
+
+kable(top_payloads)
+```
+
+```{r top-payloads-plot}
+ggplot(
+  top_payloads,
+  aes(x = reorder(Component.Name, ADCs), y = ADCs)
+) +
+  geom_col(fill = "#CC6677") +
+  coord_flip() +
+  labs(x = "Payload", y = "ADCs") +
+  theme_minimal(base_size = 12)
+```
+
+```{r top-linkers-table}
+top_linkers <- top_component(
+  coldata,
+  "ADCdb.Linker.ID",
+  "ADCdb.Linker.Name",
+  n = 10L
+)
+
+kable(top_linkers)
+```
+
+```{r top-linkers-plot}
+ggplot(
+  top_linkers,
+  aes(x = reorder(Component.Name, ADCs), y = ADCs)
+) +
+  geom_col(fill = "#DDCC77") +
+  coord_flip() +
+  labs(x = "Linker", y = "ADCs") +
+  theme_minimal(base_size = 12)
+```
+
+## Substance Metadata
+
+AnnotationDB adds `substance_data` when an ADC can be associated with a SID.
+The substance metadata table is still ADC-level, so it can be joined directly
+back to `colData` by `ADCdb.ADC.ID`.
+
+```{r substance-availability}
+substance_by_phase <- coldata |>
+  select(`ADCdb.ADC.ID`, `ADCdb.ADC.Phase`, `ADCdb.ADC.Phase.Rank`) |>
+  left_join(
+    substance_metadata |>
+      select(`ADCdb.ADC.ID`, `ADCdb.Substance.Data.Available`),
+    by = "ADCdb.ADC.ID"
+  ) |>
+  count(
+    `ADCdb.ADC.Phase`,
+    `ADCdb.ADC.Phase.Rank`,
+    `ADCdb.Substance.Data.Available`,
+    name = "ADCs"
+  ) |>
+  arrange(`ADCdb.ADC.Phase.Rank`, desc(`ADCdb.Substance.Data.Available`))
+
+kable(substance_by_phase)
+```
+
+```{r substance-plot}
+ggplot(
+  substance_by_phase,
+  aes(
+    x = reorder(`ADCdb.ADC.Phase`, `ADCdb.ADC.Phase.Rank`),
+    y = ADCs,
+    fill = `ADCdb.Substance.Data.Available`
+  )
+) +
+  geom_col(position = "stack") +
+  scale_fill_manual(values = c("FALSE" = "#BBBBBB", "TRUE" = "#117733")) +
+  labs(x = "ADC phase", y = "ADCs", fill = "Substance data") +
+  theme_minimal(base_size = 12)
+```
+
+```{r mechanism-targets}
+mechanism_targets <- substance_mechanisms |>
+  count(
+    `ADCdb.Substance.Mechanism.Target.Name`,
+    `ADCdb.Substance.Mechanism.Action.Type`,
+    name = "Records",
+    sort = TRUE
+  ) |>
+  slice_head(n = 12L)
+
+kable(mechanism_targets)
+```
+
+## Embedding Coverage and Structure
+
+The embedding assay includes an ADC only when its antibody metadata contain
+both heavy- and light-chain sequences and its payload metadata contain an
+isomeric SMILES string that fits within ChemBERTa's input limit. AntiBERTa2
+uses rotary position embeddings and processes the complete joined antibody
+sequences without truncation.
+
+```{r embedding-coverage}
+embedded_adc_ids <- sample_map |>
+  filter(assay == "ADC.Embeddings") |>
+  pull(primary)
+
+embedding_input_coverage <- embedding_coverage |>
+  mutate(
+    Complete.Inputs = Heavy.Chain.Available &
+      Light.Chain.Available &
+      Payload.SMILES.Available
+  )
+
+stopifnot(identical(
+  embedding_input_coverage$Embedding.Available,
+  embedding_input_coverage$ADCdb.ADC.ID %in% embedded_adc_ids
+))
+
+embedding_coverage_summary <- tibble(
+  Metric = c(
+    "All curated ADCs",
+    "Heavy-chain sequence available",
+    "Light-chain sequence available",
+    "Payload isomeric SMILES available",
+    "Complete source inputs",
+    "Payload input within model token limit",
+    "Embedded without truncation",
+    "Metadata-only ADCs"
+  ),
+  ADCs = c(
+    nrow(embedding_input_coverage),
+    sum(embedding_input_coverage$Heavy.Chain.Available),
+    sum(embedding_input_coverage$Light.Chain.Available),
+    sum(embedding_input_coverage$Payload.SMILES.Available),
+    sum(embedding_input_coverage$Complete.Inputs),
+    sum(embedding_input_coverage$Payload.Within.Token.Limit),
+    sum(embedding_input_coverage$Embedding.Available),
+    sum(!embedding_input_coverage$Embedding.Available)
+  )
+)
+
+kable(embedding_coverage_summary)
+```
+
+Payloads over the ChemBERTa token limit are not truncated because truncation
+would change the represented molecular structure. Antibody token counts are
+retained as an input-length audit, but they are not used as an eligibility
+threshold for the rotary-position AntiBERTa2 model.
+
+```{r embedding-token-limit-exclusions}
+token_limit_exclusions <- embedding_input_coverage |>
+  filter(
+    Complete.Inputs,
+    !Payload.Within.Token.Limit
+  ) |>
+  select(
+    `ADCdb.ADC.ID`,
+    `ADCdb.Payload.ID`,
+    Antibody.Token.Count,
+    Payload.Token.Count,
+    Payload.Token.Limit
+  ) |>
+  left_join(
+    coldata |>
+      select(`ADCdb.ADC.ID`, `ADCdb.ADC.Name`),
+    by = "ADCdb.ADC.ID"
+  ) |>
+  relocate(`ADCdb.ADC.ID`, `ADCdb.ADC.Name`)
+
+token_limit_summary <- tibble(
+  Reason = "Payload exceeds ChemBERTa context",
+  ADCs = sum(
+    embedding_input_coverage$Complete.Inputs &
+      !embedding_input_coverage$Payload.Within.Token.Limit
+  )
+)
+
+kable(token_limit_summary)
+```
+
+```{r embedding-token-count-distribution}
+token_count_distribution <- embedding_input_coverage |>
+  filter(Complete.Inputs) |>
+  select(
+    Payload.Token.Count,
+    Payload.Token.Limit
+  )
+
+ggplot(token_count_distribution, aes(x = Payload.Token.Count)) +
+  geom_histogram(bins = 30, fill = "#4477AA", color = "white") +
+  geom_vline(
+    aes(xintercept = Payload.Token.Limit),
+    color = "#CC3311",
+    linetype = "dashed"
+  ) +
+  labs(x = "Payload token count", y = "ADCs") +
+  theme_minimal(base_size = 12)
+```
+
+The table below shows only the ten largest context overages; the complete
+row-wise audit remains in `embedding_coverage.tsv`.
+
+```{r embedding-token-limit-examples}
+token_limit_examples <- token_limit_exclusions |>
+  mutate(
+    Token.Excess = Payload.Token.Count - Payload.Token.Limit
+  ) |>
+  arrange(desc(Token.Excess)) |>
+  slice_head(n = 10L)
+
+kable(token_limit_examples)
+```
+
+Feature provenance in `rowData` distinguishes antibody dimensions from payload
+dimensions and records the Hugging Face model and sequence readout used for
+each block.
+
+```{r embedding-feature-summary}
+embedding_feature_summary <- embedding_rowdata |>
+  count(Component, Model, Readout, name = "Features")
+
+kable(embedding_feature_summary)
+```
+
+```{r embedding-value-distribution}
+set.seed(1234)
+embedding_values <- tibble(
+  Component = rep(
+    embedding_rowdata$Component,
+    times = ncol(embedding_assay)
+  ),
+  Value = as.vector(embedding_assay)
+) |>
+  group_by(Component) |>
+  group_modify(
+    ~ slice_sample(.x, n = min(50000L, nrow(.x)), replace = FALSE)
+  ) |>
+  ungroup()
+
+ggplot(embedding_values, aes(x = Value, fill = Component, color = Component)) +
+  geom_density(alpha = 0.2, linewidth = 0.5) +
+  labs(x = "Embedding value", y = "Density") +
+  theme_minimal(base_size = 12)
+```
+
+## Embedding Target-Signal QC
+
+The following plots assess whether the joint embeddings carry visible signal
+related to the ADC therapeutic-target labels. They are QC diagnostics, not
+claims of predictive validation.
+
+```{r embedding-analysis-data}
+embedding_adc <- as_tibble(
+  t(embedding_assay),
+  rownames = "ADCdb.ADC.ID"
+)
+embedding_annotations <- embedding_adc |>
+  select(`ADCdb.ADC.ID`) |>
+  left_join(
+    coldata |>
+      select(
+        `ADCdb.ADC.ID`,
+        `ADCdb.ADC.Therapeutic.Target.Full.Name`
+      ),
+    by = "ADCdb.ADC.ID"
+  ) |>
+  filter(is_present(`ADCdb.ADC.Therapeutic.Target.Full.Name`))
+
+target_counts <- embedding_annotations |>
+  count(
+    Target = `ADCdb.ADC.Therapeutic.Target.Full.Name`,
+    name = "ADCs",
+    sort = TRUE
+  )
+
+kable(target_counts)
+```
+
+```{r embedding-target-counts, fig.height=7}
+ggplot(
+  target_counts,
+  aes(x = reorder(str_wrap(Target, width = 55), ADCs), y = ADCs)
+) +
+  geom_col(fill = "#4477AA") +
+  coord_flip() +
+  labs(x = "Therapeutic target", y = "Embedded ADCs") +
+  theme_minimal(base_size = 11)
+```
+
+UMAP is fit to the joint embedding matrix with a fixed seed. Singleton targets
+are grouped in the legend to keep the view readable.
+
+```{r embedding-umap-data}
+set.seed(1234)
+umap_coordinates <- uwot::umap(
+  t(embedding_assay),
+  n_neighbors = min(15L, ncol(embedding_assay) - 1L),
+  n_components = 2L,
+  verbose = FALSE
+)
+umap_coordinates <- scale(umap_coordinates)
+
+umap_data <- tibble(
+  `ADCdb.ADC.ID` = colnames(embedding_assay),
+  UMAP.1 = umap_coordinates[, 1L],
+  UMAP.2 = umap_coordinates[, 2L]
+) |>
+  left_join(
+    coldata |>
+      select(
+        `ADCdb.ADC.ID`,
+        Target = `ADCdb.ADC.Therapeutic.Target.Full.Name`
+      ),
+    by = "ADCdb.ADC.ID"
+  ) |>
+  filter(is_present(Target)) |>
+  mutate(
+    Target.Plot = if_else(
+      Target %in% target_counts$Target[target_counts$ADCs > 1L],
+      str_wrap(Target, width = 45),
+      "Other / singleton"
+    )
+  )
+```
+
+```{r embedding-umap, fig.height=7}
+ggplot(umap_data, aes(x = UMAP.1, y = UMAP.2, color = Target.Plot)) +
+  geom_point(alpha = 0.8, size = 2) +
+  labs(x = "UMAP 1", y = "UMAP 2", color = "Therapeutic target") +
+  theme_minimal(base_size = 11) +
+  theme(legend.position = "right")
+```
+
+The same coordinates are shown again with embedded ARPA-H ADAPT ADCs emphasized. All
+other ADCs are retained as background points, and labels use the ARPA-H ADAPT display
+names from the local source snapshot.
+
+```{r embedding-umap-arpa-data}
+arpa_umap_data <- umap_data |>
+  left_join(
+    arpa_matched_annotations |>
+      select(`ADCdb.ADC.ID`, ARPA.Agent.Name),
+    by = "ADCdb.ADC.ID"
+  ) |>
+  mutate(ARPA.Highlight = is_present(ARPA.Agent.Name))
+
+stopifnot(sum(arpa_umap_data$ARPA.Highlight) == 19L)
+```
+
+```{r embedding-umap-arpa, fig.width=10, fig.height=8}
+ggplot(arpa_umap_data, aes(x = UMAP.1, y = UMAP.2)) +
+  geom_point(
+    data = filter(arpa_umap_data, !ARPA.Highlight),
+    color = "#C8C8C8",
+    alpha = 0.65,
+    size = 1.8
+  ) +
+  geom_point(
+    data = filter(arpa_umap_data, ARPA.Highlight),
+    shape = 21,
+    fill = "#CC79A7",
+    color = "#4A1942",
+    stroke = 0.7,
+    size = 3.2
+  ) +
+  ggrepel::geom_text_repel(
+    data = filter(arpa_umap_data, ARPA.Highlight),
+    aes(label = ARPA.Agent.Name),
+    seed = 1234,
+    box.padding = 0.35,
+    point.padding = 0.25,
+    min.segment.length = 0,
+    max.overlaps = Inf,
+    color = "#4A1942",
+    size = 3.2
+  ) +
+  labs(
+    x = "UMAP 1",
+    y = "UMAP 2",
+    title = "Embedded ARPA ADC agents of interest"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+The second UMAP view removes the dominant microtubule class so that structure
+among the less frequent target labels remains visible.
+
+```{r embedding-umap-no-microtubule, fig.height=7}
+ggplot(
+  filter(umap_data, Target != "Microtubule"),
+  aes(x = UMAP.1, y = UMAP.2, color = Target.Plot)
+) +
+  geom_point(alpha = 0.85, size = 2) +
+  labs(x = "UMAP 1", y = "UMAP 2", color = "Therapeutic target") +
+  theme_minimal(base_size = 11) +
+  theme(legend.position = "right")
+```
+
+Three payload-target classes are considered for an exploratory five-fold
+classifier comparison. The comparison runs only when every class has at least
+five embedded ADCs, so each stratified test fold can contain all three classes.
+Logistic and one-vs-rest ridge models tune their penalty within each training
+fold; the random forest uses training-set out-of-bag error to select a compact
+grid.
+
+```{r embedding-classifier, echo=FALSE}
+balanced_accuracy <- function(truth, prediction) {
+  mean(vapply(
+    levels(truth),
+    function(level) {
+      mean(prediction[truth == level] == level)
+    },
+    numeric(1L)
+  ))
+}
+
+classification_targets <- c(
+  "Microtubule",
+  "DNA topoisomerase 1",
+  "Human Deoxyribonucleic acid"
+)
+classification_counts <- embedding_annotations |>
+  filter(
+    `ADCdb.ADC.Therapeutic.Target.Full.Name` %in%
+      classification_targets
+  ) |>
+  count(
+    Target = `ADCdb.ADC.Therapeutic.Target.Full.Name`,
+    name = "Embedded.ADCs"
+  ) |>
+  tidyr::complete(
+    Target = classification_targets,
+    fill = list(Embedded.ADCs = 0L)
+  )
+
+if (any(classification_counts$Embedded.ADCs < 5L)) {
+  classifier_results <- tibble()
+  classifier_summary <- classification_counts |>
+    mutate(
+      Status = "Not run",
+      Reason = "At least five embedded ADCs per class are required."
+    )
+} else {
+classifier_ids <- coldata |>
+  filter(
+    `ADCdb.ADC.ID` %in% colnames(embedding_assay),
+    `ADCdb.ADC.Therapeutic.Target.Full.Name` %in% classification_targets
+  ) |>
+  pull(`ADCdb.ADC.ID`)
+classifier_x <- t(embedding_assay[, classifier_ids, drop = FALSE])
+classifier_y <- coldata$ADCdb.ADC.Therapeutic.Target.Full.Name[
+  match(classifier_ids, coldata$ADCdb.ADC.ID)
+] |>
+  factor(levels = classification_targets)
+
+set.seed(1234)
+fold_id <- integer(length(classifier_y))
+for (target in levels(classifier_y)) {
+  target_index <- which(classifier_y == target)
+  fold_id[target_index] <- sample(rep(1:5, length.out = length(target_index)))
+}
+
+classifier_results <- list()
+for (fold in 1:5) {
+  train_index <- fold_id != fold
+  test_index <- fold_id == fold
+  x_train <- classifier_x[train_index, , drop = FALSE]
+  x_test <- classifier_x[test_index, , drop = FALSE]
+  y_train <- droplevels(classifier_y[train_index])
+  y_test <- classifier_y[test_index]
+
+  logistic_fit <- glmnet::cv.glmnet(
+    x = x_train,
+    y = y_train,
+    family = "multinomial",
+    alpha = 0,
+    nfolds = 5,
+    type.multinomial = "grouped"
+  )
+  logistic_prediction <- predict(
+    logistic_fit,
+    newx = x_test,
+    s = "lambda.min",
+    type = "class"
+  )[, 1L] |>
+    factor(levels = levels(classifier_y))
+
+  ridge_scores <- vapply(
+    levels(classifier_y),
+    function(target) {
+      ridge_fit <- glmnet::cv.glmnet(
+        x = x_train,
+        y = as.numeric(y_train == target),
+        family = "gaussian",
+        alpha = 0,
+        nfolds = 5
+      )
+      as.numeric(predict(
+        ridge_fit,
+        newx = x_test,
+        s = "lambda.min"
+      ))
+    },
+    numeric(nrow(x_test))
+  )
+  ridge_prediction <- levels(classifier_y)[
+    max.col(ridge_scores, ties.method = "first")
+  ] |>
+    factor(levels = levels(classifier_y))
+
+  rf_grid <- expand.grid(
+    ntree = c(100L, 200L),
+    mtry = unique(pmax(
+      1L,
+      c(
+        floor(sqrt(ncol(x_train))),
+        floor(ncol(x_train) / 10)
+      )
+    )),
+    nodesize = c(1L, 4L)
+  )
+  rf_fits <- lapply(seq_len(nrow(rf_grid)), function(index) {
+    randomForest::randomForest(
+      x = x_train,
+      y = y_train,
+      ntree = rf_grid$ntree[index],
+      mtry = rf_grid$mtry[index],
+      nodesize = rf_grid$nodesize[index]
+    )
+  })
+  rf_oob_error <- vapply(
+    rf_fits,
+    function(model) tail(model$err.rate[, "OOB"], 1L),
+    numeric(1L)
+  )
+  best_rf <- rf_fits[[which.min(rf_oob_error)]]
+  rf_prediction <- predict(best_rf, x_test) |>
+    factor(levels = levels(classifier_y))
+
+  classifier_results[[fold]] <- tibble(
+    Model = c(
+      "Multinomial logistic regression",
+      "One-vs-rest ridge classifier",
+      "Random forest"
+    ),
+    Fold = fold,
+    Balanced.Accuracy = c(
+      balanced_accuracy(y_test, logistic_prediction),
+      balanced_accuracy(y_test, ridge_prediction),
+      balanced_accuracy(y_test, rf_prediction)
+    )
+  )
+}
+
+classifier_results <- bind_rows(classifier_results)
+classifier_summary <- classifier_results |>
+  group_by(Model) |>
+  summarise(
+    Mean.Balanced.Accuracy = mean(Balanced.Accuracy),
+    SD = sd(Balanced.Accuracy),
+    .groups = "drop"
+  ) |>
+  arrange(desc(Mean.Balanced.Accuracy))
+}
+
+kable(classifier_summary, digits = 3)
+```
+
+```{r embedding-classifier-plot, echo=FALSE}
+if (nrow(classifier_results) > 0L) {
+  ggplot(
+    classifier_results,
+    aes(x = Model, y = Balanced.Accuracy, fill = Model)
+  ) +
+    geom_boxplot(width = 0.6, outlier.shape = NA, alpha = 0.7) +
+    geom_point(position = position_jitter(width = 0.08), size = 1.8) +
+    coord_cartesian(ylim = c(0, 1)) +
+    labs(x = NULL, y = "Balanced accuracy across five folds") +
+    theme_minimal(base_size = 11) +
+    theme(
+      axis.text.x = element_text(angle = 20, hjust = 1),
+      legend.position = "none"
+    )
+} else {
+  plot.new()
+  text(
+    0.5,
+    0.5,
+    "Classifier comparison omitted: fewer than five embedded ADCs\\nin at least one target class."
+  )
+}
+```
+
+## ADC Metadata Missingness
+
+Missingness is summarized directly from `colData(mae)`. These summaries are
+for QC only; field coverage and raw field map tables are not stored in the MAE
+or table export.
+
+```{r coldata-missingness}
+coldata_missingness <- tibble(
+  field = names(coldata),
+  non_missing = vapply(coldata, function(x) sum(!is.na(x)), integer(1L)),
+  missing = vapply(coldata, function(x) sum(is.na(x)), integer(1L)),
+  percent_non_missing = round(
+    vapply(coldata, function(x) mean(is_present(x)) * 100, numeric(1L)),
+    3
+  )
+) |>
+  arrange(percent_non_missing, field)
+
+kable(head(coldata_missingness, 20L))
+```
+
+```{r coldata-missingness-plot}
+ggplot(
+  head(coldata_missingness, 20L),
+  aes(x = reorder(field, percent_non_missing), y = percent_non_missing)
+) +
+  geom_col(fill = "#88CCEE") +
+  coord_flip() +
+  labs(x = "colData field", y = "Percent non-missing") +
+  theme_minimal(base_size = 11)
+```
+
+## Basic Access Patterns
+
+Join assay columns back to ADC annotations by the stable ID recorded in
+`sampleMap`.
+
+```{r embedding-join-example, echo=TRUE}
+analysis_ready_embeddings <- as_tibble(
+  t(embedding_assay),
+  rownames = "ADCdb.ADC.ID"
+) |>
+  left_join(
+    coldata |>
+      select(
+        `ADCdb.ADC.ID`,
+        `ADCdb.ADC.Name`,
+        `ADCdb.ADC.Phase`,
+        `ADCdb.ADC.Therapeutic.Target.Full.Name`,
+        `ADCdb.Antibody.ID`,
+        `ADCdb.Payload.ID`
+      ),
+    by = "ADCdb.ADC.ID"
+  ) |>
+  relocate(
+    `ADCdb.ADC.ID`,
+    `ADCdb.ADC.Name`,
+    `ADCdb.ADC.Phase`,
+    `ADCdb.ADC.Therapeutic.Target.Full.Name`,
+    `ADCdb.Antibody.ID`,
+    `ADCdb.Payload.ID`
+  )
+
+kable(
+  analysis_ready_embeddings |>
+    select(
+      `ADCdb.ADC.ID`,
+      `ADCdb.ADC.Name`,
+      `ADCdb.ADC.Phase`,
+      `ADCdb.ADC.Therapeutic.Target.Full.Name`,
+      starts_with("Antibody.Emb-")
+    ) |>
+    select(1:8) |>
+    slice_head(n = 8L),
+  digits = 3
+)
+```
+
+Filter approved ADCs and keep the component names needed for a quick review.
+
+```{r approved-example, echo=TRUE}
+approved_adcs <- coldata |>
+  filter(`ADCdb.ADC.FDA.Approved`) |>
+  select(
+    `ADCdb.ADC.ID`,
+    `ADCdb.ADC.Name`,
+    `ADCdb.ADC.Drug.Name`,
+    `ADCdb.ADC.Phase`,
+    `ADCdb.Payload.Name`,
+    `ADCdb.Linker.Name`
+  ) |>
+  arrange(`ADCdb.ADC.Name`)
+
+kable(head(approved_adcs, 12L))
+```
+
+Join payload annotations onto ADC rows, then ask which payloads appear in the
+highest development phases.
+
+```{r payload-join-example, echo=TRUE}
+payload_phase <- coldata |>
+  filter(is_present(`ADCdb.Payload.ID`)) |>
+  select(
+    `ADCdb.ADC.ID`,
+    `ADCdb.ADC.Name`,
+    `ADCdb.ADC.Phase`,
+    `ADCdb.ADC.Phase.Rank`,
+    `ADCdb.Payload.ID`,
+    `ADCdb.Payload.Name`
+  ) |>
+  left_join(
+    payload_metadata |>
+      select(
+        `ADCdb.Payload.ID`,
+        `ADCdb.Payload.Targets.Full.Name`,
+        `ADCdb.Payload.Targets`,
+        `ADCdb.Payload.PubChem.CID`
+      ),
+    by = "ADCdb.Payload.ID"
+  ) |>
+  group_by(`ADCdb.Payload.ID`, `ADCdb.Payload.Name`) |>
+  summarise(
+    ADCs = n(),
+    Highest.Phase.Rank = max(`ADCdb.ADC.Phase.Rank`, na.rm = TRUE),
+    Highest.Phase = `ADCdb.ADC.Phase`[which.max(`ADCdb.ADC.Phase.Rank`)],
+    Target.Full.Name = first(na.omit(`ADCdb.Payload.Targets.Full.Name`)),
+    Target = first(na.omit(`ADCdb.Payload.Targets`)),
+    PubChem.CID = first(na.omit(`ADCdb.Payload.PubChem.CID`)),
+    .groups = "drop"
+  ) |>
+  arrange(desc(Highest.Phase.Rank), desc(ADCs))
+
+kable(head(payload_phase, 12L))
+```
+
+Find ADCs with substance records and mechanism annotations.
+
+```{r substance-example, echo=TRUE}
+substance_ready <- coldata |>
+  select(`ADCdb.ADC.ID`, `ADCdb.ADC.Name`, `ADCdb.ADC.Phase`) |>
+  inner_join(
+    substance_metadata |>
+      filter(`ADCdb.Substance.Data.Available`) |>
+      select(
+        `ADCdb.ADC.ID`,
+        `ADCdb.Substance.SID`,
+        `ADCdb.Substance.Title`,
+        `ADCdb.Substance.Mechanism.Count`
+      ),
+    by = "ADCdb.ADC.ID"
+  ) |>
+  arrange(desc(`ADCdb.Substance.Mechanism.Count`), `ADCdb.ADC.Name`)
+
+kable(head(substance_ready, 12L))
+```
+
+## Session Info
+
+```{r session-info}
+sessionInfo()
+```

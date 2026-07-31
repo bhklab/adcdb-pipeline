@@ -1,5 +1,6 @@
 suppressPackageStartupMessages({
   library(jsonlite)
+  library(yaml)
 })
 
 stopf <- function(message, ...) {
@@ -54,9 +55,10 @@ if (exists("snakemake")) {
   raw_json_path <- snakemake@output[["raw_json"]]
   fetch_metadata_path <- snakemake@output[["fetch_metadata"]]
 } else {
-  annotationdb_api <- "https://annotationdb.bhklab.ca"
+  config <- yaml::read_yaml("config/pipeline.yaml", eval.expr = FALSE)
+  annotationdb_api <- config$annotationdb$base_url
   batch_size <- 50L
-  expected_adc_count <- 225L
+  expected_adc_count <- config$dataset$expected_adc_count
   all_json_path <- "data/rawdata/adcdb_all.json"
   raw_json_path <- "data/rawdata/adcdb_results.json"
   fetch_metadata_path <- "data/rawdata/adcdb_fetch_metadata.json"
@@ -87,7 +89,10 @@ adc_ids <- vapply(
   },
   character(1L)
 )
-if (any(is.na(adc_ids)) || anyDuplicated(adc_ids) > 0L) {
+usable_index <- !is.na(adc_ids)
+excluded_adc_index <- adc_index[!usable_index]
+adc_ids <- adc_ids[usable_index]
+if (anyDuplicated(adc_ids) > 0L) {
   stopf("/adc/all must return unique non-missing adc_id values")
 }
 expect_count(length(adc_ids), expected_adc_count, "ADC index")
@@ -141,6 +146,9 @@ fetch_metadata <- list(
   adc_many_endpoint = paste0(annotationdb_api, "/adc/many"),
   adc_many_batch_size = batch_size,
   adc_count = length(adc_records),
+  adc_index_count = length(adc_index),
+  excluded_adc_index_count = length(excluded_adc_index),
+  excluded_adc_index_records = excluded_adc_index,
   fetched_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%OS%z"),
   all_json = all_json_path,
   raw_json = raw_json_path,

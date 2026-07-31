@@ -1,16 +1,25 @@
 # MAE Structure
 
 The final object is written to
-`data/results/HDD_v2.1_ADCdb_MultiAssayExperiment.rds`.
-It is a metadata-only ADC-level `MultiAssayExperiment`: every `colData` row is
-one ADC keyed by `ADCdb.ADC.ID`. ADCdb does not provide an assay matrix in this
-release, so `experiments(mae)` and `sampleMap(mae)` are intentionally empty.
+`data/results/HDD_v2.3_ADCdb_MultiAssayExperiment.rds`.
+It is an ADC-level `MultiAssayExperiment`: every `colData` row is one ADC keyed
+by `ADCdb.ADC.ID`. The `ADC.Embeddings` experiment contains joint antibody and
+payload embeddings for the subset with complete model inputs.
 
 | Component | Structure |
 | --- | --- |
-| `colData` | 225 ADC records with source ADC metadata, component IDs/names, parsed phase fields, and parsed DAR fields. |
-| `experiments` | Empty. ADC-component relationships are represented by ID/name columns in `colData`, with full component tables in `metadata(mae)`. |
-| `sampleMap` | Empty because there are no assay columns to map. |
+| `colData` | 557 ADC records with source ADC metadata, component IDs/names where available, parsed phase fields, and parsed DAR fields. |
+| `experiments` | One `SummarizedExperiment`, `ADC.Embeddings`, with model dimensions as rows and embedded ADC IDs as columns. |
+| `sampleMap` | Maps each `ADC.Embeddings` column name to the same `ADCdb.ADC.ID` primary key in `colData`. |
+
+## ADC.Embeddings
+
+`assay(experiments(mae)[["ADC.Embeddings"]], "embeddings")` is a numeric matrix
+with 1,792 component-aware rows (1,024 `Antibody.Emb-*` and 768
+`Payload.Emb-*`) and 158 `ADCdb.ADC.ID` columns in the current release. Its
+`rowData` records the component, within-model dimension, Hugging Face model ID,
+and mean readout. ADCs missing required inputs or whose payload exceeds the
+untruncated ChemBERTa context remain in MAE `colData` but have no assay column.
 
 ## colData(mae)
 

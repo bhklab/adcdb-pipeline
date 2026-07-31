@@ -543,7 +543,7 @@ funnel_counts <- phase_counts |>
       fmt_count(ADCs),
       " (",
       fmt_percent(Percent),
-      "); ARPA: ",
+      "); ARPA-H ADAPT: ",
       fmt_count(ARPA.ADCs)
     )
   )
@@ -677,7 +677,7 @@ the only join key.
 ```{r arpa-matched-table}
 arpa_matched_table <- arpa_matched_annotations |>
   transmute(
-    `ARPA agent` = ARPA.Agent.Name,
+    `ARPA-H ADAPT agent` = ARPA.Agent.Name,
     `ADCdb name` = `ADCdb.ADC.Name`,
     `ADCdb ID` = `ADCdb.ADC.ID`,
     Phase = `ADCdb.ADC.Phase`,
@@ -687,7 +687,7 @@ arpa_matched_table <- arpa_matched_annotations |>
   ) |>
   arrange(
     desc(match(Phase, phase_order)),
-    `ARPA agent`
+    `ARPA-H ADAPT agent`
   )
 
 kable(arpa_matched_table)
@@ -699,11 +699,11 @@ They remain visible here without attempting a fallback name or alias match.
 ```{r arpa-unmatched-table}
 arpa_unmatched_table <- arpa_adc_misses |>
   transmute(
-    `ARPA agent` = Name,
+    `ARPA-H ADAPT agent` = Name,
     Synonyms,
     `Cancer context` = `Cancer type(s)`
   ) |>
-  arrange(`ARPA agent`)
+  arrange(`ARPA-H ADAPT agent`)
 
 kable(arpa_unmatched_table)
 ```
@@ -749,6 +749,15 @@ ggplot(dar_numeric, aes(x = DAR.Midpoint)) +
   labs(x = "Parsed DAR midpoint", y = "ADCs") +
   theme_minimal(base_size = 12)
 ```
+
+The single ADC with a DAR far above the rest is DAN-405 (`DRG0XRBCK`), sourced at
+DAR 60-70 while the next-highest value is 15. This is not a data-entry error but
+a different modality: DAN-405 is a Dantari "targeted high-capacity drug conjugate
+platform" with no antibody component, so its Cabazitaxel payload is carried on a
+high-capacity nanoparticle scaffold that loads far more molecules than the ~2-8
+tolerated by a monoclonal antibody. Because it lacks antibody chains it has no
+embedding, so it appears only in these DAR summaries and not in the downstream
+embedding analyses.
 
 ## Component Metadata
 
@@ -1168,7 +1177,7 @@ ggplot(arpa_umap_data, aes(x = UMAP.1, y = UMAP.2)) +
   labs(
     x = "UMAP 1",
     y = "UMAP 2",
-    title = "Embedded ARPA ADC agents of interest"
+    title = "Embedded ARPA-H ADAPT ADC agents of interest"
   ) +
   theme_minimal(base_size = 11) +
   theme(plot.title = element_text(face = "bold"))
@@ -1188,14 +1197,16 @@ ggplot(
   theme(legend.position = "right")
 ```
 
-Three payload-target classes are considered for an exploratory five-fold
-classifier comparison. The comparison runs only when every class has at least
-five embedded ADCs, so each stratified test fold can contain all three classes.
-Logistic and one-vs-rest ridge models tune their penalty within each training
-fold; the random forest uses training-set out-of-bag error to select a compact
-grid.
+Four payload-target classes are considered for an exploratory five-fold
+classifier comparison: the three most frequently listed therapeutic targets
+among embedded ADCs, plus an `Other` class that pools every embedded ADC whose
+target label falls outside those three groups. The comparison runs only when
+every class has at least five embedded ADCs, so each stratified test fold can
+contain all four classes. Logistic and one-vs-rest ridge models tune their
+penalty within each training fold; the random forest uses training-set
+out-of-bag error to select a compact grid.
 
-```{r embedding-classifier, echo=FALSE}
+```{r embedding-classifier, class.source="fold-hide"}
 balanced_accuracy <- function(truth, prediction) {
   mean(vapply(
     levels(truth),
@@ -1206,24 +1217,28 @@ balanced_accuracy <- function(truth, prediction) {
   ))
 }
 
-classification_targets <- c(
+classification_named_targets <- c(
   "Microtubule",
   "DNA topoisomerase 1",
   "Human Deoxyribonucleic acid"
 )
+classification_targets <- c(classification_named_targets, "Other")
 classification_counts <- embedding_annotations |>
-  filter(
-    `ADCdb.ADC.Therapeutic.Target.Full.Name` %in%
-      classification_targets
+  mutate(
+    Target = if_else(
+      `ADCdb.ADC.Therapeutic.Target.Full.Name` %in%
+        classification_named_targets,
+      `ADCdb.ADC.Therapeutic.Target.Full.Name`,
+      "Other"
+    )
   ) |>
-  count(
-    Target = `ADCdb.ADC.Therapeutic.Target.Full.Name`,
-    name = "Embedded.ADCs"
-  ) |>
+  count(Target, name = "Embedded.ADCs") |>
   tidyr::complete(
     Target = classification_targets,
     fill = list(Embedded.ADCs = 0L)
-  )
+  ) |>
+  mutate(Target = factor(Target, levels = classification_targets)) |>
+  arrange(Target)
 
 if (any(classification_counts$Embedded.ADCs < 5L)) {
   classifier_results <- tibble()
@@ -1236,13 +1251,18 @@ if (any(classification_counts$Embedded.ADCs < 5L)) {
 classifier_ids <- coldata |>
   filter(
     `ADCdb.ADC.ID` %in% colnames(embedding_assay),
-    `ADCdb.ADC.Therapeutic.Target.Full.Name` %in% classification_targets
+    is_present(`ADCdb.ADC.Therapeutic.Target.Full.Name`)
   ) |>
   pull(`ADCdb.ADC.ID`)
 classifier_x <- t(embedding_assay[, classifier_ids, drop = FALSE])
-classifier_y <- coldata$ADCdb.ADC.Therapeutic.Target.Full.Name[
+classifier_target_labels <- coldata$ADCdb.ADC.Therapeutic.Target.Full.Name[
   match(classifier_ids, coldata$ADCdb.ADC.ID)
-] |>
+]
+classifier_y <- if_else(
+  classifier_target_labels %in% classification_named_targets,
+  classifier_target_labels,
+  "Other"
+) |>
   factor(levels = classification_targets)
 
 set.seed(1234)
@@ -1358,7 +1378,7 @@ classifier_summary <- classifier_results |>
 kable(classifier_summary, digits = 3)
 ```
 
-```{r embedding-classifier-plot, echo=FALSE}
+```{r embedding-classifier-plot, class.source="fold-hide"}
 if (nrow(classifier_results) > 0L) {
   ggplot(
     classifier_results,

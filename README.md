@@ -4,10 +4,11 @@
 
 This repository curates AnnotationDB antibody-drug conjugate records into an
 ADC-keyed `MultiAssayExperiment`. The final object contains ADC annotations in
-`colData`, component and substance side tables in `metadata`, and a joint
+`colData`, component, antigen, target, indication, and substance side tables in
+`metadata`, and a joint
 antibody/payload neural embedding assay mapped to ADC records through
-`sampleMap`. This ADCdb release targets Harmonized Drug Dataset (HDD) v2.3 and
-uses semantic release version 2.3.0.
+`sampleMap`. This ADCdb release targets Harmonized Drug Dataset (HDD) v3 and
+uses semantic release version 3.0.0.
 
 ## Quick Start
 
@@ -27,10 +28,12 @@ local model cache and existing Snakemake outputs.
 
 The Snakemake workflow:
 
-1. fetches ADC records from AnnotationDB;
-2. normalizes ADC, antibody, payload, linker, and substance metadata;
-3. embeds complete antibody-chain/payload-SMILES records with AntiBERTa2 and
-   ChemBERTa;
+1. fetches the ADC index and complete ADC records, including indications, from
+   AnnotationDB;
+2. normalizes ADC, antibody, payload, linker, antigen, target, indication, and
+   substance metadata;
+3. embeds each unique eligible antibody and payload once with AntiBERTa2 and
+   ChemBERTa, then maps the component embeddings back to ADC records;
 4. packages metadata and embeddings into a `MultiAssayExperiment`;
 5. exports analysis-ready TSV tables and a compressed table archive.
 
@@ -39,18 +42,20 @@ build or refresh the max-compression table archive.
 
 ## Inputs
 
-External source endpoints, expected record counts, model identifiers, and
-readout settings are versioned in `config/pipeline.yaml`. Generated raw API
+External source endpoints, expected record and indication counts,
+development-status levels, model identifiers, and readout settings are
+versioned in `config/pipeline.yaml`. Generated raw API
 responses are cached under `data/rawdata/`.
 
 See `docs/data_sources.md` for source and model provenance.
 
 ## Outputs
 
-- `data/results/HDD_v2.3_ADCdb_MultiAssayExperiment.rds`: canonical MAE.
-- `data/results/HDD_v2.3_ADCdb_tables/`: `colData`, metadata, embedding assay,
+- `data/results/HDD_v3_ADCdb_MultiAssayExperiment.rds`: canonical MAE.
+- `data/results/HDD_v3_ADCdb_tables/`: `colData`, biological metadata and
+  indication tables, embedding assay,
   embedding `rowData`, `sampleMap`, and file manifest TSVs.
-- `data/results/HDD_v2.3_ADCdb_tables.tar.gz`: compressed flat-table bundle.
+- `data/results/HDD_v3_ADCdb_tables.tar.gz`: compressed flat-table bundle.
 
 Generated data are ignored by Git.
 
@@ -58,8 +63,9 @@ Generated data are ignored by Git.
 
 Run `pixi run qc` to render `workflow/qc/adcdb_qc.Rmd` to
 `docs/adcdb_qc.html`. The report validates object structure, assay-to-`colData`
-mapping, embedding coverage, target-label projections, exploratory classifier
-signal, and metadata distributions.
+mapping, embedding coverage, development-status and DAR distributions,
+target-label projections, exploratory classifier signal, and metadata
+distributions.
 
 ## Development
 

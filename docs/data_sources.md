@@ -3,7 +3,7 @@
 | Source | Version/release | URL/path | Access | Format | Generated output |
 | --- | --- | --- | --- | --- | --- |
 | AnnotationDB ADC index | Live API snapshot at pipeline run | `https://annotationdb.bhklab.ca/adc/all` | Automatic GET | JSON array | `data/rawdata/adcdb_all.json` |
-| AnnotationDB ADC details | Live API snapshot at pipeline run | `https://annotationdb.bhklab.ca/adc/many` | Automatic batched GET | JSON array | `data/rawdata/adcdb_results.json` |
+| AnnotationDB ADC details and indications | Live API snapshot at pipeline run | `https://annotationdb.bhklab.ca/adc/many` with `indication=true` | Automatic batched GET | JSON array | `data/rawdata/adcdb_results.json` |
 | ARPA-H ADAPT agents of interest | Manual snapshot retrieved 2026-07-30; `adapt_agents_latest` tab (`gid=274502001`) | `https://docs.google.com/spreadsheets/d/1i3ZR8xMqlLGAJec7LSqc3hGG3CqOc22Lx-UbR4KhE0s/edit?gid=274502001#gid=274502001` | Manual download; tracked locally for reproducible QC | CSV | `data/rawdata/metadata/arpa_adapt_agents_latest.csv` |
 | AntiBERTa2 | Model ID configured per release | `alchemab/antiberta2` | Automatic Hugging Face model download | PyTorch model | Antibody block of `data/procdata/embeddings/joint_embeddings.tsv` |
 | ChemBERTa ZINC base | Model ID configured per release | `seyonec/ChemBERTa-zinc-base-v1` | Automatic Hugging Face model download | PyTorch model | Payload block of `data/procdata/embeddings/joint_embeddings.tsv` |
@@ -17,6 +17,9 @@ stored in `metadata(mae)$Pipeline$Raw.JSON.SHA256`. Embedding model IDs and
 readout settings are embedded through the full pipeline config and repeated in
 the embedding experiment `rowData`. Hugging Face model files are cached by the
 underlying Transformers library but are not copied into the public MAE.
+
+The detail response supplies the ADC, antigen, target, component, substance,
+and long-form indication records used by the release.
 
 The ARPA-H CSV is not a pipeline input and is not embedded in the MAE. The QC
 report reads the local snapshot directly and joins matched agents to

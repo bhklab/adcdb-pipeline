@@ -6,9 +6,10 @@ snapshot that is tracked for reproducible QC rendering.
 
 Expected files:
 
-- `adcdb_all.json` (about 60 KB): ADC index from AnnotationDB `/adc/all`.
-- `adcdb_results.json` (about 3–4 MB): full batched ADC records.
-- `adcdb_fetch_metadata.json` (about 5 KB): fetch endpoints, counts, and
+- `adcdb_all.json` (about 1.5 MB): ADC index from AnnotationDB `/adc/all`.
+- `adcdb_results.json` (about 105 MB): full batched ADC records, including
+  indication, antigen, and target fields.
+- `adcdb_fetch_metadata.json` (about 200 KB): per-batch endpoints, counts, and
   timestamp.
 - `metadata/arpa_adapt_agents_latest.csv` (about 60 KB): complete
   `adapt_agents_latest` Google Sheet tab used to identify ARPA-H ADC agents of

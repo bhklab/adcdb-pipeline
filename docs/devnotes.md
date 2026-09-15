@@ -1,16 +1,19 @@
 # Development Notes
 
-- Release identity is `HDD_v2.3_ADCdb`, with ADCdb semantic version 2.3.0, for
-  ingestion into HDD v2.3.
-- The MAE uses ADCs as the primary axis because `adc_id` and `adc_name` are
-  unique in the raw export.
-- Antibody, payload, and linker metadata are deduplicated by component ID. The
+- Release identity is `HDD_v3_ADCdb`, with ADCdb semantic version 3.0.0, for
+  ingestion into HDD v3.
+- The MAE uses ADCs as the primary axis because `adc_id` is unique in the raw
+  export. The v3 snapshot contains 13,047 ADC records.
+- Antibody, payload, linker, antigen, and target metadata are deduplicated by
+  component ID. The
   processing step fails if the same component ID has conflicting non-missing
   metadata in different ADC rows.
 - ADCdb remains keyed by `ADCdb.ADC.ID`. The `ADC.Embeddings` experiment has
   embedding features as rows and ADC IDs as columns. `sampleMap` maps those
   columns to the same stable IDs in MAE `colData`.
-- An ADC is embedded only when both antibody-chain sequences and the payload
+- Antibody and payload embeddings are computed once per unique component ID and
+  mapped back to eligible ADCs. An ADC is embedded only when both antibody-chain
+  sequences and the payload
   isomeric SMILES are present. ADCs without complete model inputs remain in
   `colData` and are intentionally absent from the embedding experiment.
 - Antibody and payload vectors are concatenated without additional
@@ -47,8 +50,14 @@
 - AnnotationDB's current ADC response has corrected scraped field names
   (`pubchem`, `chembl`, `variable`) and includes `substance_data` when an SID
   was found. The processing code treats those names as canonical.
-- Indications are not represented in this pipeline. AnnotationDB's ADC API is
-  the canonical source.
+- AnnotationDB is queried with `indication=true`. The 2,437 one-to-many
+  indication records are stored in `metadata(mae)$ADC.Indications` rather than
+  flattened into `colData`.
+- The v3 development-status factor supports Investigative, Clinical candidate,
+  Investigational New Drug, Phase 1, Phase 1/2, Phase 2, Phase 2/3, Phase 3,
+  New Drug Application, and Approved.
+- Antigen and target IDs in `colData` are foreign keys into
+  `metadata(mae)$Antigen.Metadata` and `metadata(mae)$Target.Metadata`.
 - Public fields use `ADCdb.*` dot-style names. Raw field mapping and field
   coverage tables are not stored in the MAE metadata or flat table export.
 - Parenthetical source fields that encode a full name plus abbreviation are

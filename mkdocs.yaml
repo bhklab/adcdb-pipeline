@@ -1,4 +1,4 @@
-site_name: ADCdb Curation Pipeline for HDD v2.3
+site_name: ADCdb Curation Pipeline for HDD v3
 docs_dir: docs
 nav:
   - Home: README.md

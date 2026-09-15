@@ -1,14 +1,14 @@
 # MAE Structure
 
 The final object is written to
-`data/results/HDD_v2.3_ADCdb_MultiAssayExperiment.rds`.
+`data/results/HDD_v3_ADCdb_MultiAssayExperiment.rds`.
 It is an ADC-level `MultiAssayExperiment`: every `colData` row is one ADC keyed
 by `ADCdb.ADC.ID`. The `ADC.Embeddings` experiment contains joint antibody and
 payload embeddings for the subset with complete model inputs.
 
 | Component | Structure |
 | --- | --- |
-| `colData` | 557 ADC records with source ADC metadata, component IDs/names where available, parsed phase fields, and parsed DAR fields. |
+| `colData` | 13,047 ADC records with source ADC metadata, component IDs/names where available, parsed phase fields, and parsed DAR fields. |
 | `experiments` | One `SummarizedExperiment`, `ADC.Embeddings`, with model dimensions as rows and embedded ADC IDs as columns. |
 | `sampleMap` | Maps each `ADC.Embeddings` column name to the same `ADCdb.ADC.ID` primary key in `colData`. |
 
@@ -16,7 +16,7 @@ payload embeddings for the subset with complete model inputs.
 
 `assay(experiments(mae)[["ADC.Embeddings"]], "embeddings")` is a numeric matrix
 with 1,792 component-aware rows (1,024 `Antibody.Emb-*` and 768
-`Payload.Emb-*`) and 158 `ADCdb.ADC.ID` columns in the current release. Its
+`Payload.Emb-*`) and 2,554 `ADCdb.ADC.ID` columns in the current release. Its
 `rowData` records the component, within-model dimension, Hugging Face model ID,
 and mean readout. ADCs missing required inputs or whose payload exceeds the
 untruncated ChemBERTa context remain in MAE `colData` but have no assay column.
@@ -34,7 +34,7 @@ an alternate clinical name, INN-style name, or a different code spelling. Use
 | `ADCdb.ADC.ID` | character | `adc_id` | Stable ADC identifier and `colData` row name. |
 | `ADCdb.ADC.Name` | character | `adc_name` | ADCdb display name for the ADC record. |
 | `ADCdb.ADC.Drug.Name` | character | `adc_drug_name` | Source drug-name label; can differ from `ADCdb.ADC.Name` by synonym, clinical name, or code formatting. |
-| `ADCdb.ADC.Phase` | ordered factor | `adc_phase` | Development status ordered as `Investigative < Clinical candidate < Phase 1 < Phase 2 < Phase 3 < Approved`. |
+| `ADCdb.ADC.Phase` | ordered factor | `adc_phase` | Development status ordered as `Investigative < Clinical candidate < Investigational New Drug < Phase 1 < Phase 1/2 < Phase 2 < Phase 2/3 < Phase 3 < New Drug Application < Approved`. |
 | `ADCdb.ADC.Drug.Status` | character | `adc_drug_status` | Source status text, including approval and termination notes where present. |
 | `ADCdb.ADC.Absorption.Note` | character | `adc_absorption` | Prose note describing absorption information when available. |
 | `ADCdb.ADC.Brand.Name` | character | `adc_brand_name` | Brand or marketed product name. |
@@ -65,7 +65,11 @@ an alternate clinical name, INN-style name, or a different code spelling. Use
 | `ADCdb.Payload.Name` | character | `payload_name` | Payload display name for this ADC. |
 | `ADCdb.Linker.ID` | character | `linker_id` | Foreign key into `metadata(mae)$Linker.Metadata`. |
 | `ADCdb.Linker.Name` | character | `linker_name` | Linker display name for this ADC. |
-| `ADCdb.ADC.Phase.Rank` | integer | derived from `ADCdb.ADC.Phase` | Numeric phase rank for sorting and filtering; higher means later development. |
+| `ADCdb.Antigen.ID` | character | `antigen_id` | Foreign key into `metadata(mae)$Antigen.Metadata`. |
+| `ADCdb.Antigen.Name` | character | `antigen_name` | Antigen display name for this ADC. |
+| `ADCdb.Target.ID` | character | `target_id` | Foreign key into `metadata(mae)$Target.Metadata`. |
+| `ADCdb.Target.Name` | character | `target_name` | Target display name for this ADC. |
+| `ADCdb.ADC.Development.Status.Rank` | integer | derived from `ADCdb.ADC.Phase` | Numeric development-status rank for sorting and filtering; higher means later development. |
 | `ADCdb.ADC.Terminated` | logical | derived from `ADCdb.ADC.Drug.Status` | `TRUE` when the source drug-status text contains a termination marker. |
 | `ADCdb.ADC.FDA.Approved` | logical | derived from `ADCdb.ADC.Phase` and `ADCdb.ADC.Drug.Status` | `TRUE` when the ADC is approved or explicitly marked as FDA approved in source status text. |
 
@@ -81,5 +85,8 @@ needed for downstream analysis.
 | `Antibody.Metadata` | Deduplicated antibody metadata keyed by `ADCdb.Antibody.ID`. |
 | `Payload.Metadata` | Deduplicated payload metadata keyed by `ADCdb.Payload.ID`. |
 | `Linker.Metadata` | Deduplicated linker metadata keyed by `ADCdb.Linker.ID`. |
+| `Antigen.Metadata` | Deduplicated antigen metadata keyed by `ADCdb.Antigen.ID`. |
+| `Target.Metadata` | Deduplicated target metadata keyed by `ADCdb.Target.ID`. |
+| `ADC.Indications` | Long-form indication records keyed back to ADCs by `ADCdb.ADC.ID`. |
 | `Substance.Metadata` | ADC-level substance/SID metadata extracted from `substance_data`. |
 | `Substance.Mechanisms` | Long mechanism records extracted from `substance_data$mechanisms`. |

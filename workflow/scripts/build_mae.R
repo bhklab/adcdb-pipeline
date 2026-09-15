@@ -202,10 +202,14 @@ factor_from_values <- function(
 status_rank_map <- c(
   Investigative = 0L,
   `Clinical candidate` = 1L,
-  `Phase 1` = 2L,
-  `Phase 2` = 3L,
-  `Phase 3` = 4L,
-  Approved = 5L
+  `Investigational New Drug` = 2L,
+  `Phase 1` = 3L,
+  `Phase 1/2` = 4L,
+  `Phase 2` = 5L,
+  `Phase 2/3` = 6L,
+  `Phase 3` = 7L,
+  `New Drug Application` = 8L,
+  Approved = 9L
 )
 
 apply_coldata_types <- function(coldata) {
@@ -215,7 +219,7 @@ apply_coldata_types <- function(coldata) {
     "ADCdb.ADC.Conjugate.Type"
   )
   logical_columns <- c("ADCdb.ADC.Terminated", "ADCdb.ADC.FDA.Approved")
-  integer_columns <- c("ADCdb.ADC.Phase.Rank")
+  integer_columns <- c("ADCdb.ADC.Development.Status.Rank")
   numeric_columns <- c("ADCdb.ADC.DAR.Lower", "ADCdb.ADC.DAR.Upper")
   typed_columns <- c(
     factor_columns,
@@ -301,6 +305,9 @@ if (exists("snakemake")) {
   antibody_metadata_path <- snakemake@input[["antibody_metadata"]]
   payload_metadata_path <- snakemake@input[["payload_metadata"]]
   linker_metadata_path <- snakemake@input[["linker_metadata"]]
+  antigen_metadata_path <- snakemake@input[["antigen_metadata"]]
+  target_metadata_path <- snakemake@input[["target_metadata"]]
+  adc_indications_path <- snakemake@input[["adc_indications"]]
   substance_metadata_path <- snakemake@input[["substance_metadata"]]
   substance_mechanisms_path <- snakemake@input[["substance_mechanisms"]]
   joint_embeddings_path <- snakemake@input[["joint_embeddings"]]
@@ -316,6 +323,9 @@ if (exists("snakemake")) {
   antibody_metadata_path <- "data/procdata/metadata/antibody_metadata.tsv"
   payload_metadata_path <- "data/procdata/metadata/payload_metadata.tsv"
   linker_metadata_path <- "data/procdata/metadata/linker_metadata.tsv"
+  antigen_metadata_path <- "data/procdata/metadata/antigen_metadata.tsv"
+  target_metadata_path <- "data/procdata/metadata/target_metadata.tsv"
+  adc_indications_path <- "data/procdata/metadata/adc_indications.tsv"
   substance_metadata_path <- "data/procdata/metadata/substance_metadata.tsv"
   substance_mechanisms_path <- "data/procdata/metadata/substance_mechanisms.tsv"
   joint_embeddings_path <- "data/procdata/embeddings/joint_embeddings.tsv"
@@ -323,9 +333,9 @@ if (exists("snakemake")) {
     "data/procdata/embeddings/embedding_coverage.tsv"
   fetch_metadata_path <- "data/rawdata/adcdb_fetch_metadata.json"
   config_path <- "config/pipeline.yaml"
-  output_path <- "data/results/HDD_v2.3_ADCdb_MultiAssayExperiment.rds"
-  dataset_id <- "HDD_v2.3_ADCdb"
-  dataset_version <- "2.3.0"
+  output_path <- "data/results/HDD_v3_ADCdb_MultiAssayExperiment.rds"
+  dataset_id <- "HDD_v3_ADCdb"
+  dataset_version <- "3.0.0"
   raw_json_path <- "data/rawdata/adcdb_results.json"
 }
 
@@ -346,6 +356,9 @@ row.names(coldata) <- coldata$ADCdb.ADC.ID
 antibody_metadata <- read_tsv(antibody_metadata_path)
 payload_metadata <- read_tsv(payload_metadata_path)
 linker_metadata <- read_tsv(linker_metadata_path)
+antigen_metadata <- read_tsv(antigen_metadata_path)
+target_metadata <- read_tsv(target_metadata_path)
+adc_indications <- read_tsv(adc_indications_path)
 substance_metadata <- read_tsv(substance_metadata_path)
 substance_mechanisms <- read_tsv(substance_mechanisms_path)
 joint_embeddings <- read_tsv(joint_embeddings_path)
@@ -360,6 +373,15 @@ for (column in names(payload_metadata)) {
 }
 for (column in names(linker_metadata)) {
   linker_metadata[[column]] <- as.character(linker_metadata[[column]])
+}
+for (column in names(antigen_metadata)) {
+  antigen_metadata[[column]] <- as.character(antigen_metadata[[column]])
+}
+for (column in names(target_metadata)) {
+  target_metadata[[column]] <- as.character(target_metadata[[column]])
+}
+for (column in names(adc_indications)) {
+  adc_indications[[column]] <- as.character(adc_indications[[column]])
 }
 substance_metadata <- apply_substance_metadata_types(substance_metadata)
 substance_mechanisms <- apply_substance_mechanism_types(substance_mechanisms)
@@ -378,7 +400,18 @@ raw_json_sha256 <- if (file.exists(raw_json_path)) {
 validate_component_metadata(coldata, antibody_metadata, "Antibody")
 validate_component_metadata(coldata, payload_metadata, "Payload")
 validate_component_metadata(coldata, linker_metadata, "Linker")
+validate_component_metadata(coldata, antigen_metadata, "Antigen")
+validate_component_metadata(coldata, target_metadata, "Target")
 validate_adc_metadata(coldata, substance_metadata, "Substance.Metadata")
+if (!("ADCdb.ADC.ID" %in% names(adc_indications))) {
+  stopf("ADC.Indications is missing ADCdb.ADC.ID")
+}
+if (any(is.na(adc_indications$ADCdb.ADC.ID))) {
+  stopf("ADC.Indications contains missing ADCdb.ADC.ID values")
+}
+if (length(setdiff(adc_indications$ADCdb.ADC.ID, row.names(coldata))) > 0L) {
+  stopf("ADC.Indications contains ADC IDs absent from colData")
+}
 
 if (
   !identical(
@@ -438,8 +471,9 @@ S4Vectors::metadata(mae) <- list(
     ID = dataset_id,
     Version = dataset_version,
     Config = config,
-    Fetch.Metadata = fetch_metadata,
-    Raw.JSON = raw_json_path,
+    Source.API = config$annotationdb$base_url,
+    Source.Fetched.At = fetch_metadata$fetched_at,
+    Source.ADC.Count = fetch_metadata$adc_count,
     Raw.JSON.SHA256 = raw_json_sha256
   ),
   Antibody.Metadata = S4Vectors::DataFrame(
@@ -454,6 +488,15 @@ S4Vectors::metadata(mae) <- list(
     linker_metadata,
     row.names = linker_metadata$ADCdb.Linker.ID
   ),
+  Antigen.Metadata = S4Vectors::DataFrame(
+    antigen_metadata,
+    row.names = antigen_metadata$ADCdb.Antigen.ID
+  ),
+  Target.Metadata = S4Vectors::DataFrame(
+    target_metadata,
+    row.names = target_metadata$ADCdb.Target.ID
+  ),
+  ADC.Indications = S4Vectors::DataFrame(adc_indications),
   Substance.Metadata = S4Vectors::DataFrame(
     substance_metadata,
     row.names = substance_metadata$ADCdb.ADC.ID

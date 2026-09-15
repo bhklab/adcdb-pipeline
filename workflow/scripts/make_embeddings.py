@@ -130,6 +130,10 @@ embedder = ADC_Embedder(
 antibody_results = defaultdict(list)
 payload_results = defaultdict(list)
 coverage_results = defaultdict(list)
+antibody_embedding_cache: dict[str, np.ndarray] = {}
+payload_embedding_cache: dict[str, np.ndarray] = {}
+antibody_token_cache: dict[str, int] = {}
+payload_token_cache: dict[str, int] = {}
 payload_token_limit = hard_token_limit(embedder.small_mol_model)
 
 for _, row in (progress := tqdm.tqdm(metadata.iterrows(), total=metadata.shape[0])):
@@ -158,14 +162,18 @@ for _, row in (progress := tqdm.tqdm(metadata.iterrows(), total=metadata.shape[0
     )
     if complete_source_inputs:
         expanded_antibody = " ".join(heavy_chain) + " [SEP] " + " ".join(light_chain)
-        antibody_token_count = token_count(
-            embedder.antibody_model,
-            expanded_antibody,
-        )
-        payload_token_count = token_count(
-            embedder.small_mol_model,
-            smiles,
-        )
+        if antibody_id not in antibody_token_cache:
+            antibody_token_cache[antibody_id] = token_count(
+                embedder.antibody_model,
+                expanded_antibody,
+            )
+        if payload_id not in payload_token_cache:
+            payload_token_cache[payload_id] = token_count(
+                embedder.small_mol_model,
+                smiles,
+            )
+        antibody_token_count = antibody_token_cache[antibody_id]
+        payload_token_count = payload_token_cache[payload_id]
     else:
         antibody_token_count = np.nan
         payload_token_count = np.nan
@@ -189,13 +197,16 @@ for _, row in (progress := tqdm.tqdm(metadata.iterrows(), total=metadata.shape[0
     if not available:
         continue
 
-    antibody_embedding, payload_embedding = embedder.embed_adc(
-        heavy_chain,
-        light_chain,
-        smiles,
-    )
-    antibody_embedding = np.asarray(antibody_embedding).reshape(-1)
-    payload_embedding = np.asarray(payload_embedding).reshape(-1)
+    if antibody_id not in antibody_embedding_cache:
+        antibody_embedding_cache[antibody_id] = np.asarray(
+            embedder.embed_antibody_chains(heavy_chain, light_chain)
+        ).reshape(-1)
+    if payload_id not in payload_embedding_cache:
+        payload_embedding_cache[payload_id] = np.asarray(
+            embedder.embed_small_molecule(smiles)
+        ).reshape(-1)
+    antibody_embedding = antibody_embedding_cache[antibody_id]
+    payload_embedding = payload_embedding_cache[payload_id]
 
     antibody_results["ADCdb.ADC.ID"].append(adc_id)
     antibody_results["ADCdb.Antibody.ID"].append(antibody_id)

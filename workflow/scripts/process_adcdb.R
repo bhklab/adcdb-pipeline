@@ -68,6 +68,12 @@ detect_entity <- function(field) {
   if (startsWith(field, "linker_")) {
     return("Linker")
   }
+  if (startsWith(field, "antigen_")) {
+    return("Antigen")
+  }
+  if (startsWith(field, "target_")) {
+    return("Target")
+  }
   "Unknown"
 }
 
@@ -79,6 +85,8 @@ public_entity_prefix <- function(field) {
     Antibody = "ADCdb.Antibody",
     Payload = "ADCdb.Payload",
     Linker = "ADCdb.Linker",
+    Antigen = "ADCdb.Antigen",
+    Target = "ADCdb.Target",
     "ADCdb"
   )
 }
@@ -124,7 +132,7 @@ public_field_name <- function(field) {
   }
 
   prefix <- public_entity_prefix(field)
-  stem <- sub("^(adc|antibody|payload|linker)_", "", field)
+  stem <- sub("^(adc|antibody|payload|linker|antigen|target)_", "", field)
   stem <- gsub("\\(s\\)", "s", stem)
   stem <- gsub("[()]", "", stem)
   stem <- gsub("varible", "variable", stem)
@@ -174,6 +182,15 @@ expect_count <- function(value, expected, label) {
   invisible(NULL)
 }
 
+decode_dar_entities <- function(value) {
+  if (is.na(value)) {
+    return(value)
+  }
+
+  value <- gsub("&#177;?", "\u00b1", value, perl = TRUE)
+  gsub("&#45;?", "-", value, perl = TRUE)
+}
+
 parse_dar_one <- function(value) {
   if (is.na(value) || !nzchar(trimws(value))) {
     return(data.frame(
@@ -182,7 +199,8 @@ parse_dar_one <- function(value) {
     ))
   }
 
-  lowered <- tolower(trimws(value))
+  value <- decode_dar_entities(trimws(value))
+  lowered <- tolower(value)
   if (identical(lowered, "undisclosed")) {
     return(data.frame(
       Lower = NA_real_,
@@ -200,9 +218,34 @@ parse_dar_one <- function(value) {
   }
 
   numbers <- as.numeric(numbers)
+  if (grepl("\u00b1", value, fixed = TRUE) && length(numbers) >= 2L) {
+    center <- numbers[[1L]]
+    error <- numbers[[2L]]
+    return(data.frame(
+      Lower = max(0, center - error),
+      Upper = center + error
+    ))
+  }
+
+  if (length(numbers) == 1L) {
+    return(data.frame(
+      Lower = numbers[[1L]],
+      Upper = numbers[[1L]]
+    ))
+  }
+
+  lower <- numbers[[1L]]
+  upper <- numbers[[length(numbers)]]
+  if (lower > upper) {
+    return(data.frame(
+      Lower = NA_real_,
+      Upper = NA_real_
+    ))
+  }
+
   data.frame(
-    Lower = numbers[[1L]],
-    Upper = numbers[[length(numbers)]]
+    Lower = lower,
+    Upper = upper
   )
 }
 
@@ -220,9 +263,20 @@ normalize_dar_one <- function(value) {
     return(NA_character_)
   }
 
-  value <- trimws(value)
+  value <- decode_dar_entities(trimws(value))
   if (identical(tolower(value), "undisclosed")) {
     return("Undisclosed")
+  }
+
+  if (grepl("\u00b1", value, fixed = TRUE)) {
+    numbers <- regmatches(
+      value,
+      gregexpr("[0-9]+(?:\\.[0-9]+)?", value, perl = TRUE)
+    )[[1L]]
+    if (length(numbers) >= 2L) {
+      numbers <- normalize_number_token(numbers)
+      return(paste(numbers[[1L]], numbers[[2L]], sep = "\u00b1"))
+    }
   }
 
   parenthetical <- regmatches(value, gregexpr("\\([^()]+\\)", value))[[1L]]
@@ -342,10 +396,14 @@ split_parenthetical_column <- function(frame, column, full_name_column) {
 status_rank_map <- c(
   Investigative = 0L,
   `Clinical candidate` = 1L,
-  `Phase 1` = 2L,
-  `Phase 2` = 3L,
-  `Phase 3` = 4L,
-  Approved = 5L
+  `Investigational New Drug` = 2L,
+  `Phase 1` = 3L,
+  `Phase 1/2` = 4L,
+  `Phase 2` = 5L,
+  `Phase 2/3` = 6L,
+  `Phase 3` = 7L,
+  `New Drug Application` = 8L,
+  Approved = 9L
 )
 
 rank_status <- function(values, context) {
@@ -578,6 +636,45 @@ build_substance_tables <- function(rows) {
   list(metadata = substance_metadata, mechanisms = substance_mechanisms)
 }
 
+build_indication_table <- function(rows) {
+  records <- list()
+  for (row in rows) {
+    indications <- row[["indications"]]
+    if (!is.list(indications) || !length(indications)) {
+      next
+    }
+    for (indication in indications) {
+      records[[length(records) + 1L]] <- data.frame(
+        ADCdb.ADC.ID = raw_value(row, "adc_id"),
+        ADCdb.Indication.ID = normalize_scalar(indication[["id"]]),
+        ADCdb.Indication.Name = normalize_scalar(indication[["name"]]),
+        ADCdb.Indication.Status = normalize_scalar(indication[["status"]]),
+        ADCdb.Indication.Trial.IDs = normalize_scalar(
+          indication[["trial_ids"]]
+        ),
+        ADCdb.Indication.Document = normalize_scalar(indication[["document"]]),
+        ADCdb.Indication.Link = normalize_scalar(indication[["link"]]),
+        stringsAsFactors = FALSE,
+        check.names = FALSE
+      )
+    }
+  }
+  if (!length(records)) {
+    return(data.frame(
+      ADCdb.ADC.ID = character(),
+      ADCdb.Indication.ID = character(),
+      ADCdb.Indication.Name = character(),
+      ADCdb.Indication.Status = character(),
+      ADCdb.Indication.Trial.IDs = character(),
+      ADCdb.Indication.Document = character(),
+      ADCdb.Indication.Link = character(),
+      stringsAsFactors = FALSE,
+      check.names = FALSE
+    ))
+  }
+  do.call(rbind, records)
+}
+
 if (exists("snakemake")) {
   raw_json <- snakemake@input[["raw_json"]]
   output_paths <- list(
@@ -585,6 +682,9 @@ if (exists("snakemake")) {
     antibody_metadata = snakemake@output[["antibody_metadata"]],
     payload_metadata = snakemake@output[["payload_metadata"]],
     linker_metadata = snakemake@output[["linker_metadata"]],
+    antigen_metadata = snakemake@output[["antigen_metadata"]],
+    target_metadata = snakemake@output[["target_metadata"]],
+    adc_indications = snakemake@output[["adc_indications"]],
     component_conflicts = snakemake@output[["component_conflicts"]],
     substance_metadata = snakemake@output[["substance_metadata"]],
     substance_mechanisms = snakemake@output[["substance_mechanisms"]]
@@ -594,6 +694,9 @@ if (exists("snakemake")) {
     antibody = snakemake@params[["expected_antibody_count"]],
     payload = snakemake@params[["expected_payload_count"]],
     linker = snakemake@params[["expected_linker_count"]],
+    antigen = snakemake@params[["expected_antigen_count"]],
+    target = snakemake@params[["expected_target_count"]],
+    indication = snakemake@params[["expected_indication_count"]],
     substance = snakemake@params[["expected_substance_count"]],
     substance_mechanism = snakemake@params[[
       "expected_substance_mechanism_count"
@@ -607,6 +710,9 @@ if (exists("snakemake")) {
     antibody_metadata = "data/procdata/metadata/antibody_metadata.tsv",
     payload_metadata = "data/procdata/metadata/payload_metadata.tsv",
     linker_metadata = "data/procdata/metadata/linker_metadata.tsv",
+    antigen_metadata = "data/procdata/metadata/antigen_metadata.tsv",
+    target_metadata = "data/procdata/metadata/target_metadata.tsv",
+    adc_indications = "data/procdata/metadata/adc_indications.tsv",
     component_conflicts = "data/procdata/metadata/component_conflicts.tsv",
     substance_metadata = "data/procdata/metadata/substance_metadata.tsv",
     substance_mechanisms = "data/procdata/metadata/substance_mechanisms.tsv"
@@ -616,9 +722,11 @@ if (exists("snakemake")) {
     antibody = config$dataset$expected_antibody_count,
     payload = config$dataset$expected_payload_count,
     linker = config$dataset$expected_linker_count,
+    antigen = config$dataset$expected_antigen_count,
+    target = config$dataset$expected_target_count,
+    indication = config$dataset$expected_indication_count,
     substance = config$dataset$expected_substance_count,
-    substance_mechanism =
-      config$dataset$expected_substance_mechanism_count
+    substance_mechanism = config$dataset$expected_substance_mechanism_count
   )
 }
 
@@ -658,7 +766,11 @@ component_key_fields <- c(
   "payload_id",
   "payload_name",
   "linker_id",
-  "linker_name"
+  "linker_name",
+  "antigen_id",
+  "antigen_name",
+  "target_id",
+  "target_name"
 )
 coldata_fields <- c(adc_scalar_fields, component_key_fields)
 coldata <- build_scalar_frame(rows, coldata_fields)
@@ -684,7 +796,7 @@ if (anyDuplicated(coldata$ADCdb.ADC.ID) > 0L) {
   stopf("ADCdb.ADC.ID values must be unique")
 }
 
-coldata$ADCdb.ADC.Phase.Rank <- rank_status(
+coldata$ADCdb.ADC.Development.Status.Rank <- rank_status(
   coldata$ADCdb.ADC.Phase,
   "ADC phase"
 )
@@ -700,6 +812,17 @@ coldata$ADCdb.ADC.FDA.Approved[is.na(coldata$ADCdb.ADC.FDA.Approved)] <- FALSE
 dar <- parse_dar(coldata$ADCdb.ADC.DAR)
 coldata$ADCdb.ADC.DAR.Lower <- dar$Lower
 coldata$ADCdb.ADC.DAR.Upper <- dar$Upper
+if (any(grepl("&#", coldata$ADCdb.ADC.DAR, fixed = TRUE), na.rm = TRUE)) {
+  stopf("ADCdb.ADC.DAR contains undecoded HTML numeric entities")
+}
+if (
+  any(
+    coldata$ADCdb.ADC.DAR.Lower > coldata$ADCdb.ADC.DAR.Upper,
+    na.rm = TRUE
+  )
+) {
+  stopf("Parsed DAR lower bounds must not exceed upper bounds")
+}
 coldata <- move_columns_after(
   coldata,
   c("ADCdb.ADC.DAR.Lower", "ADCdb.ADC.DAR.Upper"),
@@ -713,15 +836,21 @@ antibody_result <- build_component_metadata(
 )
 payload_result <- build_component_metadata(rows, exported_fields, "payload")
 linker_result <- build_component_metadata(rows, exported_fields, "linker")
+antigen_result <- build_component_metadata(rows, exported_fields, "antigen")
+target_result <- build_component_metadata(rows, exported_fields, "target")
 antibody_metadata <- antibody_result$metadata
 payload_metadata <- payload_result$metadata
 linker_metadata <- linker_result$metadata
+antigen_metadata <- antigen_result$metadata
+target_metadata <- target_result$metadata
 component_conflicts <- do.call(
   rbind,
   list(
     antibody_result$conflicts,
     payload_result$conflicts,
-    linker_result$conflicts
+    linker_result$conflicts,
+    antigen_result$conflicts,
+    target_result$conflicts
   )
 )
 critical_conflicts <- grepl(
@@ -755,11 +884,25 @@ payload_metadata <- split_parenthetical_column(
 substance_tables <- build_substance_tables(rows)
 substance_metadata <- substance_tables$metadata
 substance_mechanisms <- substance_tables$mechanisms
+adc_indications <- build_indication_table(rows)
 
 expect_count(nrow(coldata), expected$adc, "ADC")
 expect_count(nrow(antibody_metadata), expected$antibody, "Antibody")
 expect_count(nrow(payload_metadata), expected$payload, "Payload")
 expect_count(nrow(linker_metadata), expected$linker, "Linker")
+expect_count(nrow(antigen_metadata), expected$antigen, "Antigen")
+expect_count(nrow(target_metadata), expected$target, "Target")
+expect_count(nrow(adc_indications), expected$indication, "ADC indication")
+if (any(is.na(adc_indications$ADCdb.ADC.ID))) {
+  stopf("ADC indication rows must have an ADCdb.ADC.ID")
+}
+unknown_indication_adc_ids <- setdiff(
+  adc_indications$ADCdb.ADC.ID,
+  coldata$ADCdb.ADC.ID
+)
+if (length(unknown_indication_adc_ids) > 0L) {
+  stopf("ADC indications contain IDs absent from colData")
+}
 expect_count(
   sum(substance_metadata$ADCdb.Substance.Data.Available),
   expected$substance,
@@ -775,6 +918,9 @@ write_tsv(coldata, output_paths$coldata)
 write_tsv(antibody_metadata, output_paths$antibody_metadata)
 write_tsv(payload_metadata, output_paths$payload_metadata)
 write_tsv(linker_metadata, output_paths$linker_metadata)
+write_tsv(antigen_metadata, output_paths$antigen_metadata)
+write_tsv(target_metadata, output_paths$target_metadata)
+write_tsv(adc_indications, output_paths$adc_indications)
 write_tsv(component_conflicts, output_paths$component_conflicts)
 write_tsv(substance_metadata, output_paths$substance_metadata)
 write_tsv(substance_mechanisms, output_paths$substance_mechanisms)

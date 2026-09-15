@@ -16,7 +16,7 @@ RESULTS_DIR = normalize_path(paths_cfg["results_dir"])
 PROC_METADATA_DIR = f"{PROC_DIR}/metadata"
 
 DATASET_ID = dataset_cfg.get("id", "adcdb")
-DATASET_VERSION = str(dataset_cfg.get("version", "2.3.0"))
+DATASET_VERSION = str(dataset_cfg.get("version", "3.0.0"))
 ANNOTATIONDB_API = config["annotationdb"]["base_url"].rstrip("/")
 ADC_ALL_JSON = f"{RAW_DIR}/{dataset_cfg.get('all_json', 'adcdb_all.json')}"
 RAW_JSON = f"{RAW_DIR}/{dataset_cfg.get('raw_json', 'adcdb_results.json')}"
@@ -28,6 +28,9 @@ COLDATA_RAW = f"{PROC_METADATA_DIR}/colData_raw.tsv"
 ANTIBODY_METADATA = f"{PROC_METADATA_DIR}/antibody_metadata.tsv"
 PAYLOAD_METADATA = f"{PROC_METADATA_DIR}/payload_metadata.tsv"
 LINKER_METADATA = f"{PROC_METADATA_DIR}/linker_metadata.tsv"
+ANTIGEN_METADATA = f"{PROC_METADATA_DIR}/antigen_metadata.tsv"
+TARGET_METADATA = f"{PROC_METADATA_DIR}/target_metadata.tsv"
+ADC_INDICATIONS = f"{PROC_METADATA_DIR}/adc_indications.tsv"
 COMPONENT_CONFLICTS = f"{PROC_METADATA_DIR}/component_conflicts.tsv"
 SUBSTANCE_METADATA = f"{PROC_METADATA_DIR}/substance_metadata.tsv"
 SUBSTANCE_MECHANISMS = f"{PROC_METADATA_DIR}/substance_mechanisms.tsv"
@@ -40,10 +43,12 @@ EMBEDDING_COVERAGE = f"{EMBEDDINGS_DIR}/embedding_coverage.tsv"
 MAE_RDS = f"{RESULTS_DIR}/{DATASET_ID}_MultiAssayExperiment.rds"
 TABLE_DIR = f"{RESULTS_DIR}/{DATASET_ID}_tables"
 TABLE_ARCHIVE = f"{RESULTS_DIR}/{DATASET_ID}_tables.tar.gz"
+RELEASE_VALIDATION = f"{PROC_DIR}/validation/{DATASET_ID}_validation.tsv"
 
 ALL_TARGETS = [
     MAE_RDS,
     TABLE_ARCHIVE,
+    RELEASE_VALIDATION,
 ]
 
 
@@ -68,6 +73,9 @@ rule process_adcdb:
         antibody_metadata=ANTIBODY_METADATA,
         payload_metadata=PAYLOAD_METADATA,
         linker_metadata=LINKER_METADATA,
+        antigen_metadata=ANTIGEN_METADATA,
+        target_metadata=TARGET_METADATA,
+        adc_indications=ADC_INDICATIONS,
         component_conflicts=COMPONENT_CONFLICTS,
         substance_metadata=SUBSTANCE_METADATA,
         substance_mechanisms=SUBSTANCE_MECHANISMS,
@@ -76,6 +84,9 @@ rule process_adcdb:
         expected_antibody_count=dataset_cfg.get("expected_antibody_count", 196),
         expected_payload_count=dataset_cfg.get("expected_payload_count", 69),
         expected_linker_count=dataset_cfg.get("expected_linker_count", 86),
+        expected_antigen_count=dataset_cfg.get("expected_antigen_count"),
+        expected_target_count=dataset_cfg.get("expected_target_count"),
+        expected_indication_count=dataset_cfg.get("expected_indication_count"),
         expected_substance_count=dataset_cfg.get("expected_substance_count"),
         expected_substance_mechanism_count=dataset_cfg.get(
             "expected_substance_mechanism_count"
@@ -115,6 +126,9 @@ rule build_multiassayexperiment:
         antibody_metadata=ANTIBODY_METADATA,
         payload_metadata=PAYLOAD_METADATA,
         linker_metadata=LINKER_METADATA,
+        antigen_metadata=ANTIGEN_METADATA,
+        target_metadata=TARGET_METADATA,
+        adc_indications=ADC_INDICATIONS,
         substance_metadata=SUBSTANCE_METADATA,
         substance_mechanisms=SUBSTANCE_MECHANISMS,
         joint_embeddings=JOINT_EMBEDDINGS,
@@ -140,6 +154,25 @@ rule export_mae_tables:
         "scripts/export_mae_tables.R"
 
 
+rule validate_release:
+    input:
+        mae_rds=MAE_RDS,
+    output:
+        validation=RELEASE_VALIDATION,
+    params:
+        dataset_id=DATASET_ID,
+        dataset_version=DATASET_VERSION,
+        expected_adc_count=dataset_cfg.get("expected_adc_count"),
+        expected_antibody_count=dataset_cfg.get("expected_antibody_count"),
+        expected_payload_count=dataset_cfg.get("expected_payload_count"),
+        expected_linker_count=dataset_cfg.get("expected_linker_count"),
+        expected_antigen_count=dataset_cfg.get("expected_antigen_count"),
+        expected_target_count=dataset_cfg.get("expected_target_count"),
+        expected_indication_count=dataset_cfg.get("expected_indication_count"),
+    script:
+        "scripts/validate_release.R"
+
+
 rule archive_mae_tables:
     input:
         outdir=TABLE_DIR,
@@ -159,6 +192,9 @@ rule process:
         ANTIBODY_METADATA,
         PAYLOAD_METADATA,
         LINKER_METADATA,
+        ANTIGEN_METADATA,
+        TARGET_METADATA,
+        ADC_INDICATIONS,
         COMPONENT_CONFLICTS,
         SUBSTANCE_METADATA,
         SUBSTANCE_MECHANISMS,
@@ -167,3 +203,4 @@ rule process:
         JOINT_EMBEDDINGS,
         EMBEDDING_COVERAGE,
         MAE_RDS,
+        RELEASE_VALIDATION,

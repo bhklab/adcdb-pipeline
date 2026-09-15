@@ -9,21 +9,46 @@ stopf <- function(message, ...) {
 
 write_json <- function(value, path) {
   dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
+  temporary_path <- tempfile(
+    pattern = paste0(basename(path), "."),
+    tmpdir = dirname(path)
+  )
+  on.exit(unlink(temporary_path), add = TRUE)
   jsonlite::write_json(
     value,
-    path = path,
+    path = temporary_path,
     auto_unbox = TRUE,
     null = "null",
     pretty = TRUE
   )
+  if (file.exists(path)) {
+    unlink(path)
+  }
+  if (!file.rename(temporary_path, path)) {
+    stopf("Could not atomically publish JSON output: %s", path)
+  }
 }
 
-fetch_json <- function(url) {
-  tryCatch(
-    jsonlite::fromJSON(url, simplifyVector = FALSE),
-    error = function(error) {
-      stopf("Failed to fetch %s: %s", url, conditionMessage(error))
+fetch_json <- function(url, attempts = 4L) {
+  errors <- character()
+  for (attempt in seq_len(attempts)) {
+    result <- tryCatch(
+      jsonlite::fromJSON(url, simplifyVector = FALSE),
+      error = identity
+    )
+    if (!inherits(result, "error")) {
+      return(result)
     }
+    errors <- c(errors, conditionMessage(result))
+    if (attempt < attempts) {
+      Sys.sleep(2^(attempt - 1L))
+    }
+  }
+  stopf(
+    "Failed to fetch %s after %d attempts: %s",
+    url,
+    attempts,
+    paste(unique(errors), collapse = " | ")
   )
 }
 
@@ -33,7 +58,7 @@ query_many_url <- function(base_url, adc_ids) {
     vapply(adc_ids, utils::URLencode, character(1L), reserved = TRUE),
     collapse = "&"
   )
-  paste0(base_url, "/adc/many?", query)
+  paste0(base_url, "/adc/many?", query, "&indication=true")
 }
 
 expect_count <- function(value, expected, label) {
@@ -144,6 +169,7 @@ fetch_metadata <- list(
   annotationdb_api = annotationdb_api,
   adc_all_url = all_url,
   adc_many_endpoint = paste0(annotationdb_api, "/adc/many"),
+  adc_many_indication = TRUE,
   adc_many_batch_size = batch_size,
   adc_count = length(adc_records),
   adc_index_count = length(adc_index),
@@ -153,9 +179,12 @@ fetch_metadata <- list(
   all_json = all_json_path,
   raw_json = raw_json_path,
   batch_count = length(batch_urls),
-  batch_urls = batch_urls
+  batch_urls = batch_urls,
+  source_schema = sort(unique(unlist(lapply(adc_records, names))))
 )
 
 write_json(adc_index, all_json_path)
 write_json(adc_records, raw_json_path)
+fetch_metadata$all_json_sha256 <- unname(tools::sha256sum(all_json_path))
+fetch_metadata$raw_json_sha256 <- unname(tools::sha256sum(raw_json_path))
 write_json(fetch_metadata, fetch_metadata_path)

@@ -42,5 +42,9 @@ rjieba = ">=0.2.1, <0.3"
 [feature.docs.dependencies]
 mkdocs = "*"
 
+[feature.dev.dependencies]
+air = "*"
+
 [environments]
 docs = ["docs"]
+dev = { features = ["dev"], no-default-feature = true }

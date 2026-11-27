@@ -632,10 +632,14 @@ build_indication_table <- function(rows) {
       next
     }
     for (indication in indications) {
+      indication_name <- normalize_scalar(indication[["disease_name"]])
+      if (is.na(indication_name)) {
+        indication_name <- normalize_scalar(indication[["name"]])
+      }
       records[[length(records) + 1L]] <- data.frame(
         ADCdb.ADC.ID = raw_value(row, "adc_id"),
         ADCdb.Indication.ID = normalize_scalar(indication[["id"]]),
-        ADCdb.Indication.Name = normalize_scalar(indication[["name"]]),
+        ADCdb.Indication.Name = indication_name,
         ADCdb.Indication.Status = normalize_scalar(indication[["status"]]),
         ADCdb.Indication.Trial.IDs = normalize_scalar(
           indication[["trial_ids"]]

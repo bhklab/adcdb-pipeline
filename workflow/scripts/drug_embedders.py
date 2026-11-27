@@ -1,4 +1,5 @@
 import numpy as np
+import torch
 from transformers import pipeline
 
 
@@ -76,6 +77,27 @@ class ADC_Embedder:
         self.small_mol_readout = small_mol_readout
         self.antibody_readout = antibody_readout
 
+    def _extend_roformer_positions(self, sequence: str) -> None:
+        model = self.antibody_model.model
+        if model.config.model_type != "roformer":
+            return
+
+        tokens = self.antibody_model.tokenizer(
+            sequence, add_special_tokens=True, truncation=False
+        )["input_ids"]
+        positions = model.encoder.embed_positions
+        if len(tokens) <= positions.num_embeddings:
+            return
+
+        # AntiBERTa2 uses fixed sinusoidal rotary positions. Extend the same
+        # table for full chain pairs without changing existing rows or weights.
+        extended = type(positions)(len(tokens), positions.embedding_dim)
+        weights = extended.create_weight().to(positions.weight)
+        with torch.no_grad():
+            weights[: positions.num_embeddings].copy_(positions.weight)
+        extended.weight = torch.nn.Parameter(weights, requires_grad=False)
+        model.encoder.embed_positions = extended
+
     def embed_single_chain(
         self,
         antibody_sequence: str,
@@ -84,6 +106,7 @@ class ADC_Embedder:
         if expand_antibody:
             antibody_sequence = " ".join(antibody_sequence)
 
+        self._extend_roformer_positions(antibody_sequence)
         res = self.antibody_model(antibody_sequence, return_tensors=True)
 
         res = res.numpy().squeeze()

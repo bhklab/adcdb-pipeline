@@ -34,7 +34,7 @@ r-ggrepel = ">=0.9.8,<0.10"
 [tasks]
 pipeline = "snakemake -c 1"
 qc = "Rscript -e \"rmarkdown::render('workflow/qc/adcdb_qc.Rmd', output_file = 'adcdb_qc.html', output_dir = 'docs', knit_root_dir = getwd())\""
-zipup = "COPYFILE_DISABLE=1 tar -C data/results -cf - HDD_v3.2_ADCdb_tables | gzip -9 > data/results/HDD_v3.2_ADCdb_tables.tar.gz"
+zipup = "snakemake -c 1 archive_mae_tables"
 
 [pypi-dependencies]
 rjieba = ">=0.2.1, <0.3"

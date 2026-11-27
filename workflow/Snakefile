@@ -142,14 +142,11 @@ rule export_mae_tables:
 rule archive_mae_tables:
     input:
         outdir=TABLE_DIR,
+        archiver="workflow/scripts/archive_mae_tables.sh",
     output:
         archive=TABLE_ARCHIVE,
     shell:
-        """
-        set -euo pipefail
-        mkdir -p "$(dirname "{output.archive}")"
-        COPYFILE_DISABLE=1 tar -C "{RESULTS_DIR}" -cf - "$(basename "{input.outdir}")" | gzip -9 >"{output.archive}"
-        """
+        "bash {input.archiver:q} {input.outdir:q} {output.archive:q}"
 
 
 rule process:

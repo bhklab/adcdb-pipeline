@@ -1,5 +1,18 @@
 # Development Notes
 
+## Pipeline map
+
+| Stage | Implementation | Reads → writes |
+| --- | --- | --- |
+| Fetch | [fetch_adcdb.R](https://github.com/bhklab/adcdb-pipeline/blob/main/workflow/scripts/fetch_adcdb.R) | AnnotationDB index and detail responses → raw JSON and fetch receipt |
+| Process | [process_adcdb.R](https://github.com/bhklab/adcdb-pipeline/blob/main/workflow/scripts/process_adcdb.R) | Raw details → keyed ADC and component tables |
+| Embed | [make_embeddings.py](https://github.com/bhklab/adcdb-pipeline/blob/main/workflow/scripts/make_embeddings.py) | Antibody and payload inputs → component and joint vectors, plus input and token-limit diagnostics in `embedding_coverage.tsv` |
+| Package | [build_mae.R](https://github.com/bhklab/adcdb-pipeline/blob/main/workflow/scripts/build_mae.R) | Metadata and vectors → ADC-keyed MAE |
+| Export | [export_mae_tables.R](https://github.com/bhklab/adcdb-pipeline/blob/main/workflow/scripts/export_mae_tables.R), [archive_mae_tables.sh](https://github.com/bhklab/adcdb-pipeline/blob/main/workflow/scripts/archive_mae_tables.sh) | MAE → TSVs and archive |
+| QC | [ADCdb QC](adcdb_qc.html) | Saved MAE and, optionally, an explicitly supplied AOI CSV |
+
+## Curation decisions
+
 - The MAE uses ADCs as the primary axis because `adc_id` is unique in the raw
   export. The refreshed snapshot contains 13,047 ADC records.
 - Antibody, payload, linker, antigen, and target metadata are deduplicated by
@@ -31,12 +44,12 @@
   when an analysis explicitly intends to collapse component compositions.
 - Index rows without a stable `adc_id` remain in the raw snapshot and are
   recorded in fetch metadata. They are not sent to `/adc/many`.
-- ARPA-H agents of interest are a QC-only overlay from the manually refreshed
-  `adapt_agents_latest` CSV snapshot. The report retains all 130 source rows,
-  identifies the 32 ADC-applicable agents using the source flag, and joins the
-  23 source-declared matches to the MAE exclusively by `ADCdb ID`. No ARPA-H
-  membership fields are added to the public object, and the QC never falls back
-  to names or aliases when an ID is absent.
+- ARPA-H agents of interest are an optional QC overlay from the manually refreshed
+  `adapt_agents_latest` CSV snapshot. The report identifies ADC-applicable
+  agents using the source flag. A live `ADCdb ID` takes precedence. Otherwise
+  the report uses a unique exact match across normalized names and aliases,
+  keeps the source and resolved IDs separate, and reports ambiguous candidates.
+  AOI membership is not added to the MAE.
 - Newly expanded ADC records can have missing antibody, payload, or linker IDs.
   These ADC rows remain in `colData`; component side tables contain only keyed
   components. Missing component IDs also make an ADC ineligible for embedding.
@@ -48,7 +61,8 @@
   was found. The processing code treats those names as canonical.
 - AnnotationDB is queried with `indication=true`. The 3,090 one-to-many
   indication records are stored in `metadata(mae)$ADC.Indications` rather than
-  flattened into `colData`.
+  flattened into `colData`. The API supplies indication labels as
+  `disease_name`; the parser also accepts the earlier `name` field.
 - The development-status factor supports Investigative, Clinical candidate,
   Investigational New Drug, Phase 1, Phase 1/2, Phase 2, Phase 2/3, Phase 3,
   New Drug Application, and Approved.
@@ -62,3 +76,12 @@
   for the extracted abbreviation.
 - Source `*_comment` mechanism fields are exposed as `.Note` columns for
   consistency with other prose-style fields.
+
+## How to extend
+
+- Change the API base or embedding model in `config/pipeline.yaml`. For new
+  source fields, update processing, MAE assembly, and the object documentation.
+- ADCdb uses `ADCdb.ADC.ID` and is not joined to HDD on `HDD.Compound.ID`. A
+  payload-to-compound link needs independent mapping evidence.
+- Inspect the saved MAE in QC after changes. The builder checks component
+  links and the assay-to-ADC mapping where they are assembled.

@@ -3,7 +3,7 @@
 This pipeline fetches AnnotationDB antibody-drug conjugate records and curates
 them into processed ADC, component, antigen, target, indication, and substance
 metadata tables, an embedding-enabled
-`MultiAssayExperiment`, and flat tabular exports for HDD v3. The ADCdb
+`MultiAssayExperiment`, and flat exports as a companion to HDD v3.2. The ADCdb
 release version is 3.2.0.
 
 Run from the repository root:

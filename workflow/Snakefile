@@ -16,7 +16,7 @@ RESULTS_DIR = normalize_path(paths_cfg["results_dir"])
 PROC_METADATA_DIR = f"{PROC_DIR}/metadata"
 
 DATASET_ID = dataset_cfg.get("id", "adcdb")
-DATASET_VERSION = str(dataset_cfg.get("version", "3.0.0"))
+DATASET_VERSION = str(dataset_cfg.get("version", "3.2.0"))
 ANNOTATIONDB_API = config["annotationdb"]["base_url"].rstrip("/")
 ADC_ALL_JSON = f"{RAW_DIR}/{dataset_cfg.get('all_json', 'adcdb_all.json')}"
 RAW_JSON = f"{RAW_DIR}/{dataset_cfg.get('raw_json', 'adcdb_results.json')}"
@@ -182,7 +182,7 @@ rule archive_mae_tables:
         """
         set -euo pipefail
         mkdir -p "$(dirname "{output.archive}")"
-        tar -C "{RESULTS_DIR}" -cf - "$(basename "{input.outdir}")" | gzip -9 >"{output.archive}"
+        COPYFILE_DISABLE=1 tar -C "{RESULTS_DIR}" -cf - "$(basename "{input.outdir}")" | gzip -9 >"{output.archive}"
         """
 
 

@@ -17,9 +17,13 @@ stored in `metadata(mae)$Pipeline$Raw.JSON.SHA256`. Embedding model IDs and
 readout settings are embedded through the full pipeline config and repeated in
 the embedding experiment `rowData`. Hugging Face model files are cached by the
 underlying Transformers library but are not copied into the public MAE.
+AntiBERTa2's fixed sinusoidal position table is extended as needed for full
+paired chains; positions beyond the shipped 256 are extrapolated.
 
 The detail response supplies the ADC, antigen, target, component, substance,
-and long-form indication records used by the release.
+and long-form indication records used by the release. The fetch requests ADCdb
+indications; AnnotationDB's separately opt-in activity tables are not part of
+this object.
 
 The ARPA-H CSV is not a pipeline input and is not embedded in the MAE. The QC
 report reads the local snapshot directly and joins matched agents to

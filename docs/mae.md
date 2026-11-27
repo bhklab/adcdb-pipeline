@@ -1,7 +1,7 @@
 # MAE Structure
 
 The final object is written to
-`data/results/HDD_v3_ADCdb_MultiAssayExperiment.rds`.
+`data/results/HDD_v3.2_ADCdb_MultiAssayExperiment.rds`.
 It is an ADC-level `MultiAssayExperiment`: every `colData` row is one ADC keyed
 by `ADCdb.ADC.ID`. The `ADC.Embeddings` experiment contains joint antibody and
 payload embeddings for the subset with complete model inputs.
@@ -16,7 +16,7 @@ payload embeddings for the subset with complete model inputs.
 
 `assay(experiments(mae)[["ADC.Embeddings"]], "embeddings")` is a numeric matrix
 with 1,792 component-aware rows (1,024 `Antibody.Emb-*` and 768
-`Payload.Emb-*`) and 2,554 `ADCdb.ADC.ID` columns in the current release. Its
+`Payload.Emb-*`) and 2,615 `ADCdb.ADC.ID` columns in the current release. Its
 `rowData` records the component, within-model dimension, Hugging Face model ID,
 and mean readout. ADCs missing required inputs or whose payload exceeds the
 untruncated ChemBERTa context remain in MAE `colData` but have no assay column.

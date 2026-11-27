@@ -7,8 +7,8 @@ ADC-keyed `MultiAssayExperiment`. The final object contains ADC annotations in
 `colData`, component, antigen, target, indication, and substance side tables in
 `metadata`, and a joint
 antibody/payload neural embedding assay mapped to ADC records through
-`sampleMap`. This ADCdb release targets Harmonized Drug Dataset (HDD) v3 and
-uses semantic release version 3.0.0.
+`sampleMap`. This ADCdb release targets Harmonized Drug Dataset (HDD) v3.2 and
+uses semantic release version 3.2.0.
 
 ## Quick Start
 
@@ -45,17 +45,19 @@ build or refresh the max-compression table archive.
 External source endpoints, expected record and indication counts,
 development-status levels, model identifiers, and readout settings are
 versioned in `config/pipeline.yaml`. Generated raw API
-responses are cached under `data/rawdata/`.
+responses are cached under `data/rawdata/`. To fetch a new snapshot rather
+than reuse the cache, run `pixi run pipeline -- --forcerun fetch_adcdb`. For
+a release refresh, keep the previous outputs until the new build and QC pass.
 
 See `docs/data_sources.md` for source and model provenance.
 
 ## Outputs
 
-- `data/results/HDD_v3_ADCdb_MultiAssayExperiment.rds`: canonical MAE.
-- `data/results/HDD_v3_ADCdb_tables/`: `colData`, biological metadata and
+- `data/results/HDD_v3.2_ADCdb_MultiAssayExperiment.rds`: canonical MAE.
+- `data/results/HDD_v3.2_ADCdb_tables/`: `colData`, biological metadata and
   indication tables, embedding assay,
   embedding `rowData`, `sampleMap`, and file manifest TSVs.
-- `data/results/HDD_v3_ADCdb_tables.tar.gz`: compressed flat-table bundle.
+- `data/results/HDD_v3.2_ADCdb_tables.tar.gz`: compressed flat-table bundle.
 
 Generated data are ignored by Git.
 

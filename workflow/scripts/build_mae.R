@@ -333,9 +333,9 @@ if (exists("snakemake")) {
     "data/procdata/embeddings/embedding_coverage.tsv"
   fetch_metadata_path <- "data/rawdata/adcdb_fetch_metadata.json"
   config_path <- "config/pipeline.yaml"
-  output_path <- "data/results/HDD_v3_ADCdb_MultiAssayExperiment.rds"
-  dataset_id <- "HDD_v3_ADCdb"
-  dataset_version <- "3.0.0"
+  output_path <- "data/results/HDD_v3.2_ADCdb_MultiAssayExperiment.rds"
+  dataset_id <- "HDD_v3.2_ADCdb"
+  dataset_version <- "3.2.0"
   raw_json_path <- "data/rawdata/adcdb_results.json"
 }
 

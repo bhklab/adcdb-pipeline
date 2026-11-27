@@ -13,18 +13,18 @@ embeddings:
   small_molecule_readout: mean
 
 dataset:
-  id: HDD_v3_ADCdb
-  version: 3.0.0
+  id: HDD_v3.2_ADCdb
+  version: 3.2.0
   raw_json: adcdb_results.json
   all_json: adcdb_all.json
   fetch_metadata_json: adcdb_fetch_metadata.json
   adc_many_batch_size: 50
   expected_adc_count: 13047
   expected_antibody_count: 2177
-  expected_payload_count: 1629
-  expected_linker_count: 1983
-  expected_antigen_count: 441
-  expected_target_count: 70
-  expected_indication_count: 2437
-  expected_substance_count: 160
-  expected_substance_mechanism_count: 30
+  expected_payload_count: 1637
+  expected_linker_count: 1991
+  expected_antigen_count: 439
+  expected_target_count: 62
+  expected_indication_count: 3090
+  expected_substance_count: 154
+  expected_substance_mechanism_count: 24

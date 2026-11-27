@@ -1,9 +1,7 @@
 # Development Notes
 
-- Release identity is `HDD_v3_ADCdb`, with ADCdb semantic version 3.0.0, for
-  ingestion into HDD v3.
 - The MAE uses ADCs as the primary axis because `adc_id` is unique in the raw
-  export. The v3 snapshot contains 13,047 ADC records.
+  export. The refreshed snapshot contains 13,047 ADC records.
 - Antibody, payload, linker, antigen, and target metadata are deduplicated by
   component ID. The
   processing step fails if the same component ID has conflicting non-missing
@@ -20,8 +18,10 @@
   transformation. Feature names retain the component boundary, and experiment
   `rowData` records component, dimension, model ID, and mean readout.
 - Model inputs are never truncated because truncating an antibody sequence or
-  SMILES would change the represented entity. AntiBERTa2 uses rotary position
-  embeddings and processes the complete joined antibody chains. Payload
+  SMILES would change the represented entity. To encode complete joined chains,
+  the pipeline extends AntiBERTa2's fixed sinusoidal rotary table beyond the
+  shipped 256 positions when needed. This does not alter learned weights,
+  but the resulting long-chain vectors may differ from earlier builds. Payload
   strings that exceed ChemBERTa's 512-token context are excluded and recorded
   row-wise in `embedding_coverage.tsv`.
 - ADC component reuse is common. Repeated antibody/payload/linker triplets are
@@ -29,10 +29,8 @@
   phases, status, brand, identifiers, DAR, and conjugation wording can differ.
   Treat `ADCdb.ADC.ID` as the record-level key; derive a composition key only
   when an analysis explicitly intends to collapse component compositions.
-- The current AnnotationDB index contains one row for ARX-517 without an
-  `adc_id`. It is retained in the raw index cache and recorded in fetch
-  metadata, but excluded from `/adc/many` queries and the curated object because
-  it has no usable stable key.
+- Index rows without a stable `adc_id` remain in the raw snapshot and are
+  recorded in fetch metadata. They are not sent to `/adc/many`.
 - ARPA-H agents of interest are a QC-only overlay from the manually refreshed
   `adapt_agents_latest` CSV snapshot. The report retains all 130 source rows,
   identifies the 32 ADC-applicable agents using the source flag, and joins the
@@ -43,17 +41,15 @@
   These ADC rows remain in `colData`; component side tables contain only keyed
   components. Missing component IDs also make an ADC ineligible for embedding.
 - Component metadata conflicts are written to
-  `data/procdata/metadata/component_conflicts.tsv`. The current snapshot has one
-  truncated alternate InChIKey for payload `PAY0FSXOW`; the first full value is
-  retained because every record has the same isomeric SMILES. The pipeline
-  still fails on any conflict in antibody sequence or payload SMILES fields.
+  `data/procdata/metadata/component_conflicts.tsv`. The pipeline fails on
+  conflicts in antibody sequences or payload SMILES.
 - AnnotationDB's current ADC response has corrected scraped field names
   (`pubchem`, `chembl`, `variable`) and includes `substance_data` when an SID
   was found. The processing code treats those names as canonical.
-- AnnotationDB is queried with `indication=true`. The 2,437 one-to-many
+- AnnotationDB is queried with `indication=true`. The 3,090 one-to-many
   indication records are stored in `metadata(mae)$ADC.Indications` rather than
   flattened into `colData`.
-- The v3 development-status factor supports Investigative, Clinical candidate,
+- The development-status factor supports Investigative, Clinical candidate,
   Investigational New Drug, Phase 1, Phase 1/2, Phase 2, Phase 2/3, Phase 3,
   New Drug Application, and Approved.
 - Antigen and target IDs in `colData` are foreign keys into

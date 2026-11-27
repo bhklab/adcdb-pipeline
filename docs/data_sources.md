@@ -25,8 +25,9 @@ and long-form indication records used by the release. The fetch requests ADCdb
 indications; AnnotationDB's separately opt-in activity tables are not part of
 this object.
 
-The ARPA-H CSV is not a pipeline input and is not embedded in the MAE. The QC
-report reads the local snapshot directly and joins matched agents to
-`colData(mae)` only by the stable `ADCdb ID` recorded in the sheet. To refresh
-the snapshot, download the complete `adapt_agents_latest` tab as CSV, replace
-`data/rawdata/metadata/arpa_adapt_agents_latest.csv`, and rerender QC.
+The AOI CSV is an optional QC reference, separate from the MAE and HDD.
+Refresh it from the `adapt_agents_latest` tab if needed, and pass its local
+path as `ADCDB_AOI_CSV` when rendering. The report counts ADC-applicable
+agents only. It uses the sheet’s ADCdb ID when present in the MAE. Otherwise
+it checks exact names and aliases and accepts a match only if one ADC
+resolves. Ambiguous matches stay unresolved.

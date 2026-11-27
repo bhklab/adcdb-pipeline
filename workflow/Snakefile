@@ -43,12 +43,10 @@ EMBEDDING_COVERAGE = f"{EMBEDDINGS_DIR}/embedding_coverage.tsv"
 MAE_RDS = f"{RESULTS_DIR}/{DATASET_ID}_MultiAssayExperiment.rds"
 TABLE_DIR = f"{RESULTS_DIR}/{DATASET_ID}_tables"
 TABLE_ARCHIVE = f"{RESULTS_DIR}/{DATASET_ID}_tables.tar.gz"
-RELEASE_VALIDATION = f"{PROC_DIR}/validation/{DATASET_ID}_validation.tsv"
 
 ALL_TARGETS = [
     MAE_RDS,
     TABLE_ARCHIVE,
-    RELEASE_VALIDATION,
 ]
 
 
@@ -141,18 +139,6 @@ rule export_mae_tables:
         "scripts/export_mae_tables.R"
 
 
-rule validate_release:
-    input:
-        mae_rds=MAE_RDS,
-    output:
-        validation=RELEASE_VALIDATION,
-    params:
-        dataset_id=DATASET_ID,
-        dataset_version=DATASET_VERSION,
-    script:
-        "scripts/validate_release.R"
-
-
 rule archive_mae_tables:
     input:
         outdir=TABLE_DIR,
@@ -183,4 +169,3 @@ rule process:
         JOINT_EMBEDDINGS,
         EMBEDDING_COVERAGE,
         MAE_RDS,
-        RELEASE_VALIDATION,

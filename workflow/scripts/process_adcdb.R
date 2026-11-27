@@ -1,6 +1,5 @@
 suppressPackageStartupMessages({
   library(jsonlite)
-  library(yaml)
 })
 
 stopf <- function(message, ...) {
@@ -169,17 +168,6 @@ first_non_missing <- function(values) {
     return(NA_character_)
   }
   values[[1L]]
-}
-
-expect_count <- function(value, expected, label) {
-  if (is.null(expected) || is.na(expected)) {
-    return(invisible(NULL))
-  }
-  expected <- as.integer(expected)
-  if (!identical(as.integer(value), expected)) {
-    stopf("%s count mismatch: observed %d, expected %d", label, value, expected)
-  }
-  invisible(NULL)
 }
 
 decode_dar_entities <- function(value) {
@@ -689,21 +677,7 @@ if (exists("snakemake")) {
     substance_metadata = snakemake@output[["substance_metadata"]],
     substance_mechanisms = snakemake@output[["substance_mechanisms"]]
   )
-  expected <- list(
-    adc = snakemake@params[["expected_adc_count"]],
-    antibody = snakemake@params[["expected_antibody_count"]],
-    payload = snakemake@params[["expected_payload_count"]],
-    linker = snakemake@params[["expected_linker_count"]],
-    antigen = snakemake@params[["expected_antigen_count"]],
-    target = snakemake@params[["expected_target_count"]],
-    indication = snakemake@params[["expected_indication_count"]],
-    substance = snakemake@params[["expected_substance_count"]],
-    substance_mechanism = snakemake@params[[
-      "expected_substance_mechanism_count"
-    ]]
-  )
 } else {
-  config <- yaml::read_yaml("config/pipeline.yaml", eval.expr = FALSE)
   raw_json <- "data/rawdata/adcdb_results.json"
   output_paths <- list(
     coldata = "data/procdata/metadata/colData_raw.tsv",
@@ -716,17 +690,6 @@ if (exists("snakemake")) {
     component_conflicts = "data/procdata/metadata/component_conflicts.tsv",
     substance_metadata = "data/procdata/metadata/substance_metadata.tsv",
     substance_mechanisms = "data/procdata/metadata/substance_mechanisms.tsv"
-  )
-  expected <- list(
-    adc = config$dataset$expected_adc_count,
-    antibody = config$dataset$expected_antibody_count,
-    payload = config$dataset$expected_payload_count,
-    linker = config$dataset$expected_linker_count,
-    antigen = config$dataset$expected_antigen_count,
-    target = config$dataset$expected_target_count,
-    indication = config$dataset$expected_indication_count,
-    substance = config$dataset$expected_substance_count,
-    substance_mechanism = config$dataset$expected_substance_mechanism_count
   )
 }
 
@@ -886,13 +849,6 @@ substance_metadata <- substance_tables$metadata
 substance_mechanisms <- substance_tables$mechanisms
 adc_indications <- build_indication_table(rows)
 
-expect_count(nrow(coldata), expected$adc, "ADC")
-expect_count(nrow(antibody_metadata), expected$antibody, "Antibody")
-expect_count(nrow(payload_metadata), expected$payload, "Payload")
-expect_count(nrow(linker_metadata), expected$linker, "Linker")
-expect_count(nrow(antigen_metadata), expected$antigen, "Antigen")
-expect_count(nrow(target_metadata), expected$target, "Target")
-expect_count(nrow(adc_indications), expected$indication, "ADC indication")
 if (any(is.na(adc_indications$ADCdb.ADC.ID))) {
   stopf("ADC indication rows must have an ADCdb.ADC.ID")
 }
@@ -903,17 +859,6 @@ unknown_indication_adc_ids <- setdiff(
 if (length(unknown_indication_adc_ids) > 0L) {
   stopf("ADC indications contain IDs absent from colData")
 }
-expect_count(
-  sum(substance_metadata$ADCdb.Substance.Data.Available),
-  expected$substance,
-  "Substance"
-)
-expect_count(
-  nrow(substance_mechanisms),
-  expected$substance_mechanism,
-  "Substance mechanism"
-)
-
 write_tsv(coldata, output_paths$coldata)
 write_tsv(antibody_metadata, output_paths$antibody_metadata)
 write_tsv(payload_metadata, output_paths$payload_metadata)

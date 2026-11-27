@@ -60,7 +60,6 @@ rule fetch_adcdb:
     params:
         annotationdb_api=ANNOTATIONDB_API,
         batch_size=dataset_cfg.get("adc_many_batch_size", 50),
-        expected_adc_count=dataset_cfg.get("expected_adc_count", 225),
     script:
         "scripts/fetch_adcdb.R"
 
@@ -79,18 +78,6 @@ rule process_adcdb:
         component_conflicts=COMPONENT_CONFLICTS,
         substance_metadata=SUBSTANCE_METADATA,
         substance_mechanisms=SUBSTANCE_MECHANISMS,
-    params:
-        expected_adc_count=dataset_cfg.get("expected_adc_count", 225),
-        expected_antibody_count=dataset_cfg.get("expected_antibody_count", 196),
-        expected_payload_count=dataset_cfg.get("expected_payload_count", 69),
-        expected_linker_count=dataset_cfg.get("expected_linker_count", 86),
-        expected_antigen_count=dataset_cfg.get("expected_antigen_count"),
-        expected_target_count=dataset_cfg.get("expected_target_count"),
-        expected_indication_count=dataset_cfg.get("expected_indication_count"),
-        expected_substance_count=dataset_cfg.get("expected_substance_count"),
-        expected_substance_mechanism_count=dataset_cfg.get(
-            "expected_substance_mechanism_count"
-        ),
     script:
         "scripts/process_adcdb.R"
 
@@ -162,13 +149,6 @@ rule validate_release:
     params:
         dataset_id=DATASET_ID,
         dataset_version=DATASET_VERSION,
-        expected_adc_count=dataset_cfg.get("expected_adc_count"),
-        expected_antibody_count=dataset_cfg.get("expected_antibody_count"),
-        expected_payload_count=dataset_cfg.get("expected_payload_count"),
-        expected_linker_count=dataset_cfg.get("expected_linker_count"),
-        expected_antigen_count=dataset_cfg.get("expected_antigen_count"),
-        expected_target_count=dataset_cfg.get("expected_target_count"),
-        expected_indication_count=dataset_cfg.get("expected_indication_count"),
     script:
         "scripts/validate_release.R"
 

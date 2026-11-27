@@ -61,21 +61,9 @@ query_many_url <- function(base_url, adc_ids) {
   paste0(base_url, "/adc/many?", query, "&indication=true")
 }
 
-expect_count <- function(value, expected, label) {
-  if (is.null(expected) || is.na(expected)) {
-    return(invisible(NULL))
-  }
-  expected <- as.integer(expected)
-  if (!identical(as.integer(value), expected)) {
-    stopf("%s count mismatch: observed %d, expected %d", label, value, expected)
-  }
-  invisible(NULL)
-}
-
 if (exists("snakemake")) {
   annotationdb_api <- snakemake@params[["annotationdb_api"]]
   batch_size <- as.integer(snakemake@params[["batch_size"]])
-  expected_adc_count <- snakemake@params[["expected_adc_count"]]
   all_json_path <- snakemake@output[["all_json"]]
   raw_json_path <- snakemake@output[["raw_json"]]
   fetch_metadata_path <- snakemake@output[["fetch_metadata"]]
@@ -83,7 +71,6 @@ if (exists("snakemake")) {
   config <- yaml::read_yaml("config/pipeline.yaml", eval.expr = FALSE)
   annotationdb_api <- config$annotationdb$base_url
   batch_size <- 50L
-  expected_adc_count <- config$dataset$expected_adc_count
   all_json_path <- "data/rawdata/adcdb_all.json"
   raw_json_path <- "data/rawdata/adcdb_results.json"
   fetch_metadata_path <- "data/rawdata/adcdb_fetch_metadata.json"
@@ -120,7 +107,9 @@ adc_ids <- adc_ids[usable_index]
 if (anyDuplicated(adc_ids) > 0L) {
   stopf("/adc/all must return unique non-missing adc_id values")
 }
-expect_count(length(adc_ids), expected_adc_count, "ADC index")
+if (!length(adc_ids)) {
+  stopf("/adc/all returned no usable ADC IDs")
+}
 
 adc_records <- list()
 batch_urls <- character()

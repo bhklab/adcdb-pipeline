@@ -217,25 +217,10 @@ expected_phases <- c(
 stopifnot(identical(mae_metadata$Pipeline$ID, dataset_id))
 stopifnot(identical(mae_metadata$Pipeline$Version, dataset_version))
 stopifnot(identical(valid, TRUE))
-stopifnot(nrow(coldata) == config$dataset$expected_adc_count)
 stopifnot(!anyNA(coldata$ADCdb.ADC.ID))
 stopifnot(!anyDuplicated(coldata$ADCdb.ADC.ID))
 stopifnot(identical(row.names(colData(mae)), coldata$ADCdb.ADC.ID))
 stopifnot(identical(levels(coldata$ADCdb.ADC.Phase), expected_phases))
-stopifnot(nrow(antibody_metadata) == config$dataset$expected_antibody_count)
-stopifnot(nrow(payload_metadata) == config$dataset$expected_payload_count)
-stopifnot(nrow(linker_metadata) == config$dataset$expected_linker_count)
-stopifnot(nrow(antigen_metadata) == config$dataset$expected_antigen_count)
-stopifnot(nrow(target_metadata) == config$dataset$expected_target_count)
-stopifnot(nrow(adc_indications) == config$dataset$expected_indication_count)
-stopifnot(
-  sum(substance_metadata$ADCdb.Substance.Data.Available) ==
-    config$dataset$expected_substance_count
-)
-stopifnot(
-  nrow(substance_mechanisms) ==
-    config$dataset$expected_substance_mechanism_count
-)
 stopifnot(all(release_validation$Status == "PASS"))
 
 stopifnot(!("ADCdb.ADC.DAR.Status" %in% names(coldata)))

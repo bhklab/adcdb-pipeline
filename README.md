@@ -42,9 +42,8 @@ build or refresh the max-compression table archive.
 
 ## Inputs
 
-External source endpoints, expected record and indication counts,
-development-status levels, model identifiers, and readout settings are
-versioned in `config/pipeline.yaml`. Generated raw API
+External source endpoints, model identifiers, and readout settings are set
+in `config/pipeline.yaml`. Generated raw API
 responses are cached under `data/rawdata/`. To fetch a new snapshot rather
 than reuse the cache, run `pixi run pipeline -- --forcerun fetch_adcdb`. For
 a release refresh, keep the previous outputs until the new build and QC pass.

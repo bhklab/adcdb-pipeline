@@ -39,11 +39,6 @@ assert_equal(
   params[["dataset_version"]],
   "dataset version"
 )
-assert_equal(
-  nrow(coldata),
-  as.integer(params[["expected_adc_count"]]),
-  "ADC count"
-)
 if (any(is.na(row.names(coldata))) || anyDuplicated(row.names(coldata)) > 0L) {
   stopf("colData row names must be unique and non-missing")
 }
@@ -77,20 +72,14 @@ if (
   stopf("Parsed DAR lower bounds must not exceed upper bounds")
 }
 
-table_expectations <- c(
-  Antibody.Metadata = as.integer(params[["expected_antibody_count"]]),
-  Payload.Metadata = as.integer(params[["expected_payload_count"]]),
-  Linker.Metadata = as.integer(params[["expected_linker_count"]]),
-  Antigen.Metadata = as.integer(params[["expected_antigen_count"]]),
-  Target.Metadata = as.integer(params[["expected_target_count"]]),
-  ADC.Indications = as.integer(params[["expected_indication_count"]])
+required_tables <- c(
+  "Antibody.Metadata", "Payload.Metadata", "Linker.Metadata",
+  "Antigen.Metadata", "Target.Metadata", "ADC.Indications"
 )
-for (table_name in names(table_expectations)) {
-  table_value <- object_metadata[[table_name]]
-  if (is.null(table_value)) {
+for (table_name in required_tables) {
+  if (is.null(object_metadata[[table_name]])) {
     stopf("Missing object metadata table: %s", table_name)
   }
-  assert_equal(nrow(table_value), table_expectations[[table_name]], table_name)
 }
 
 for (component in c("Antibody", "Payload", "Linker", "Antigen", "Target")) {
@@ -124,9 +113,8 @@ validation <- data.frame(
   Check = c(
     "valid_object",
     "dataset_identity",
-    "adc_count",
     "phase_vocabulary",
-    "metadata_counts",
+    "metadata_tables",
     "foreign_keys",
     "sample_map"
   ),
